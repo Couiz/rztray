@@ -1,0 +1,19 @@
+[package]
+name = "rzctl"
+description = "Command-line control for Razer devices, without Synapse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rzproto.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rzsys.workspace = true
+
+[dev-dependencies]
+rzproto = { workspace = true, features = ["fake"] }
+
+# `unsafe` lives in rzsys only.
+[lints.rust]
+unsafe_code = "forbid"

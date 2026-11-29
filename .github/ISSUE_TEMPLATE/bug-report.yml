@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in rztray or rzctl does not work as it should.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a device marked untested that does not work, use the Device report form instead. Security problems go through the security policy, not here.
+  - type: input
+    id: version
+    attributes:
+      label: rztray or rzctl version
+      description: At the bottom of the settings window's sidebar when the window is tall enough, and on the first line of a dump.
+      placeholder: rztray 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: The device and its product id from `rzctl list`, and how it was connected.
+      placeholder: Viper V4 Pro, 1532:00E6, dongle
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the settings window
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Include any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: crashlog
+    attributes:
+      label: Crash log
+      description: If rztray crashed, the last lines of `%LOCALAPPDATA%\rztray\crash.log`.
+      render: text

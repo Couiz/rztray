@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  # No push: main. A merged tree was already tested in its pull request, so a
+  # run on main after each merge only repeated it.
+  pull_request:
+  workflow_dispatch:
+  # The release workflow runs these same checks and builds before it packages
+  # (release.yml calls this workflow and takes the `rztray-windows` artifact).
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Called from release.yml, github.workflow is "Release", so a release run and a
+# CI run on the same ref do not cancel each other. The prefix keeps the group
+# apart from release.yml's own "release-<ref>": group names ignore case.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # The repository variable CI_RUNNER, a JSON list of labels such as
+    # ["self-hosted","rztray"], sends the job to a runner of our own, which
+    # must already have what the Toolchain step installs, and pwsh. Without
+    # the variable the job runs on GitHub's runner. tools/ci.sh runs the same
+    # checks on a developer's computer.
+    # A release (this workflow called from release.yml) does not follow
+    # CI_RUNNER: a runner that stays between jobs keeps what pull requests'
+    # code left in its account (cargo's configuration, the toolchain), and
+    # the exes built here are the ones published. It builds on GitHub's
+    # runner, or on the one RELEASE_RUNNER names.
+    runs-on: ${{ fromJSON((github.workflow == 'CI' && vars.CI_RUNNER) || (github.workflow != 'CI' && vars.RELEASE_RUNNER) || '"ubuntu-24.04"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        if: runner.environment == 'github-hosted'
+        env:
+          DENY: cargo-deny-0.20.2-x86_64-unknown-linux-musl
+          DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+          rustup component add rustfmt clippy
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/deny.tgz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/$DENY.tar.gz"
+          echo "$DENY_SHA256  $RUNNER_TEMP/deny.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP"
+          install -m 755 "$RUNNER_TEMP/$DENY/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+      # GitHub's runner: in the checkout, where rust-cache keeps it. Our own
+      # runner: outside the checkout, which the next run's checkout cleans, so
+      # pull requests build on what the last run left. A release never does:
+      # it builds from nothing, in a folder the runner empties after the job.
+      - name: Target directories
+        env:
+          HOSTED: ${{ runner.environment == 'github-hosted' }}
+          RELEASE: ${{ github.workflow != 'CI' }}
+        run: |
+          if [ "$HOSTED" = true ]; then
+            dir=$GITHUB_WORKSPACE/target demo=$GITHUB_WORKSPACE/target-demo-build
+          elif [ "$RELEASE" = true ]; then
+            dir=$RUNNER_TEMP/target demo=$RUNNER_TEMP/target-demo
+          else
+            dir=$HOME/.cache/rztray-ci-target demo=$HOME/.cache/rztray-ci-target-demo
+          fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+          echo "DEMO_TARGET_DIR=$demo" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy (host)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (Windows)
+        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+      - name: Test (host)
+        run: cargo test --workspace
+      - name: Test the local CI runner (stand-in commands)
+        run: bash tools/test_ci.sh
+      - name: Test the install script (stubbed, temporary folders)
+        run: bash tools/test_install.sh
+        env:
+          # Run its PowerShell scripts under the runner's pwsh; fail without it.
+          RZ_TEST_POWERSHELL: require
+      - name: Test the release script (stand-in files, temporary folders)
+        run: bash tools/test_release.sh
+      - name: Test target cache lifecycle (fake home)
+        run: bash tools/test_target_dir.sh
+      - name: Test worktree lifecycle (throwaway repositories)
+        run: bash tools/test_worktrees.sh
+      - name: Build Windows binaries
+        run: cargo win
+      # Only the release workflow takes it, in the same run.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rztray-windows
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-gnu/release/rzctl.exe
+            ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-gnu/release/rztray.exe
+      # The demo build (tools/build.sh --demo): its own target dir, so it
+      # never replaces the release exes uploaded above. Not uploaded.
+      - name: Demo (clippy, test, build)
+        run: |
+          export CARGO_TARGET_DIR=$DEMO_TARGET_DIR
+          cargo clippy --workspace --all-targets --features rztray/demo -- -D warnings
+          cargo clippy --workspace --all-targets --features rztray/demo --target x86_64-pc-windows-gnu -- -D warnings
+          cargo test --workspace --features rztray/demo
+          cargo win -p rztray --features rztray/demo
+      # Advisories, bans, licences and sources, configured in deny.toml. A
+      # step, not a job of its own: a job is billed a whole minute for 25 s.
+      - name: Deny
+        run: cargo deny --all-features check

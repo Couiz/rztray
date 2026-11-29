@@ -1,0 +1,26 @@
+# cargo-deny: licences, advisories, bans and sources of the dependency tree
+# (CI runs `cargo deny check`). The tree is the three crates and windows-sys.
+
+[graph]
+targets = ["x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Unmaintained or yanked crates fail too, not only vulnerabilities.
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Our own crates depend on each other by path.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

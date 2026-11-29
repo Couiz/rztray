@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a change or a new setting.
+title: "Feature: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        rztray reads and writes the settings a device stores itself. Out of scope by design:
+
+        - anything that needs a process running on the PC while you play: macros played by the PC, software lighting animations (Chroma Studio, lighting driven by games), fan curves driven by PC temperatures, audio processing;
+        - features that need Razer's own DLLs or services (THX Spatial and THX EQ, for example);
+        - firmware updates and pairing new receivers.
+
+        Support for a device marked untested starts with a Device report.
+  - type: textarea
+    id: what
+    attributes:
+      label: What you would like
+      description: What it should do, and on which device if it is about one.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: What you use it for, or what you do now instead.

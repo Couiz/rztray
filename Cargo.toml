@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/rzsys", "crates/rzproto", "crates/rzctl", "crates/rztray"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+rzproto = { path = "crates/rzproto", version = "0.1.0" }
+rzsys = { path = "crates/rzsys", version = "0.1.0" }
+windows-sys = "0.61"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

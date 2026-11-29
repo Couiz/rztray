@@ -1,0 +1,8 @@
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+
+[alias]
+# Release build of the Windows binaries: <target dir>/x86_64-pc-windows-gnu/release/{rzctl,rztray}.exe.
+# The target dir is target/ (CI, plain Linux builds) or $CARGO_TARGET_DIR, which tools/build.sh
+# sets in WSL to ~/.cache/rztray-target-<hash of the checkout's path>, one per checkout (it prints it).
+win = "build --release --target x86_64-pc-windows-gnu"

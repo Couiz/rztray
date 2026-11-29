@@ -1,0 +1,173 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (or vX.Y.Z-PRE, e.g. v0.2.0-pre.1) on a commit of main
+# publishes a GitHub release of that version:
+#   1. check: the tag equals "v" + the workspace version in Cargo.toml,
+#      CHANGELOG.md has a section for it (the release notes), and the tagged
+#      commit is on main;
+#   2. ci: the whole CI workflow (ci.yml: fmt, clippy, tests, the script
+#      tests, cargo-deny, the Windows build), whose exes are the ones released;
+#   3. package: tools/release.sh puts the assets together (rztray.exe,
+#      rzctl.exe, rztray-X.Y.Z-windows-x64.zip, SHA256SUMS), uploads them as a
+#      workflow artifact and attests them (public repository only);
+#   4. release: checks that the tag still points at the commit this run
+#      built, then `gh release create`; a version with a pre-release suffix
+#      is published as a pre-release, anything else is marked latest only if
+#      it is higher than the current latest release.
+# Only a tag push publishes. A run started by hand (Actions > Release > Run
+# workflow, or `gh workflow run release.yml --ref BRANCH`) and a pull request
+# that changes the release machinery are dry runs: steps 1 to 3 against the
+# current Cargo version, no tag and no release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/release.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      publish: ${{ steps.mode.outputs.publish }}
+      commit: ${{ steps.mode.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Release or dry run
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          publish=false
+          if [ "$EVENT" = push ] && [ "$REF_TYPE" = tag ]; then publish=true; fi
+          echo "publish=$publish" | tee -a "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
+      - name: The tagged commit is on main
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag $TAG is on $(git rev-parse HEAD), which is not on main. Delete the tag, merge the release changes into main first, then tag the merge commit on main and push the tag."
+            exit 1
+          fi
+      - name: Version and CHANGELOG
+        id: check
+        env:
+          TAG: ${{ steps.mode.outputs.publish == 'true' && github.ref_name || '' }}
+        run: |
+          bash tools/release.sh check "$TAG" notes.md | tee -a "$GITHUB_OUTPUT"
+          echo "--- release notes ---"
+          cat notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          if-no-files-found: error
+          path: notes.md
+
+  ci:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: [check, ci]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # attestation: the OIDC token Sigstore signs with
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The exes CI built (cargo win, Ubuntu, x86_64-pc-windows-gnu).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rztray-windows
+          path: exe
+      - name: Package
+        run: bash tools/release.sh package exe dist
+      - name: Verify SHA256SUMS
+        working-directory: dist
+        run: sha256sum -c --strict SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rztray-${{ needs.check.outputs.version }}-release-assets
+          if-no-files-found: error
+          path: dist/
+      # Only what is published is attested. Artifact attestations need GitHub
+      # Enterprise Cloud in a private repository, so this runs only once the
+      # repository is public.
+      - name: Attest build provenance
+        if: needs.check.outputs.publish == 'true' && github.event.repository.private == false
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/rztray.exe
+            dist/rzctl.exe
+            dist/rztray-${{ needs.check.outputs.version }}-windows-x64.zip
+            dist/SHA256SUMS
+
+  release:
+    needs: [check, package]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # creates the release
+    # One release at a time across all tags, none cancelled, so "latest" is
+    # decided against the releases published before this one.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rztray-${{ needs.check.outputs.version }}-release-assets
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: .
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+          BUILT: ${{ needs.check.outputs.commit }}
+          SHA: ${{ github.sha }}
+        run: |
+          # The tag must still point at the commit this run checked and built
+          # (the peeled commit for an annotated tag).
+          refs=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          now=$(awk -v t="refs/tags/$TAG^{}" '$2 == t { print $1 }' <<< "$refs")
+          [ -n "$now" ] || now=$(awk -v t="refs/tags/$TAG" '$2 == t { print $1 }' <<< "$refs")
+          if [ -z "$now" ] || [ "$now" != "$BUILT" ] || [ "$now" != "$SHA" ]; then
+            echo "::error::Tag $TAG points at '${now:-nothing}' now, but this run built $BUILT (github.sha $SHA). Nothing was published."
+            exit 1
+          fi
+          # Marked latest only if higher than the current latest release.
+          if latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2> err.txt); then :
+          elif grep -q "HTTP 404" err.txt; then latest=
+          else cat err.txt >&2; exit 1
+          fi
+          flags=$(bash tools/release.sh release-flags "$VERSION" "$latest")
+          read -ra kind <<< "$flags"
+          echo "current latest release: ${latest:-none}; flags: $flags"
+          gh release create "$TAG" --verify-tag --title "rztray $VERSION" \
+            --notes-file notes.md "${kind[@]}" \
+            dist/rztray.exe dist/rzctl.exe "dist/rztray-$VERSION-windows-x64.zip" dist/SHA256SUMS

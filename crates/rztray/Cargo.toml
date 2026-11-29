@@ -1,0 +1,36 @@
+[package]
+name = "rztray"
+description = "Tray app for Razer devices without Synapse: battery, quick DPI and polling flyout, settings window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# `--demo`: simulated devices and offscreen screenshots, for showing the
+# window without the hardware. Never in release builds (tools/build.sh
+# --demo builds it on its own).
+demo = ["rzproto/demo"]
+
+[dependencies]
+rzproto.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rzsys.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_System_Registry",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+rzproto = { workspace = true, features = ["fake"] }
+
+# `unsafe` lives in rzsys only.
+[lints.rust]
+unsafe_code = "forbid"

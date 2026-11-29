@@ -1,0 +1,33 @@
+[package]
+name = "rzproto"
+description = "Razer HID protocol (90-byte feature reports) and device catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# `io::fake`: a scripted fake device for tests (rzproto's own tests have it
+# always; rztray can take it as a dev-dependency feature).
+fake = []
+# `demo`: simulated devices in place of the system's, for showing the
+# apps without hardware (rztray --demo). Never in release builds.
+demo = ["fake"]
+
+[[test]]
+name = "demo"
+required-features = ["demo"]
+
+[target.'cfg(windows)'.dependencies]
+rzsys.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Devices_Communication",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Media_KernelStreaming",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
+
+# `unsafe` lives in rzsys only.
+[lints.rust]
+unsafe_code = "forbid"
