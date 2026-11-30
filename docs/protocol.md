@@ -621,7 +621,7 @@ Carrying the audio opcode set, class and id are 0, the payload is the command an
 
 [`proto/audio_op.rs`](../crates/rzproto/src/proto/audio_op.rs), [`cap/audio_op.rs`](../crates/rzproto/src/cap/audio_op.rs). A command is `[opcode, dir, len, args…]`: `dir` 0 in a request, 1 in its reply, `len` the bytes after the header. A read sends `[op, 0, 0]` and is answered `[op, 1, n, value × n]`; a write sends `[op, 0, n, args × n]` and is answered `[op, 1, 1, status]`. A write's opcode is usually its read's with bit 7 set. It travels in three framings:
 
-- **Macronix "PA"** ([`proto/mxic.rs`](../crates/rzproto/src/proto/mxic.rs)): BlackShark V2 Pro (2023), Barracuda Pro and Barracuda. Output report 2 of 64 bytes, `[02, 80, n+5, 00, 00, 'P', 'A', type, 00, n, command…]` (type `08`, or `0E` for remote-mode commands); the first Barracuda dongles use report 1 and a shorter header. After a write, input report 2 is polled: `'O'` accepted, `'F'` failed, else the write is sent again. Replies are `'P' 'I'` sub-frames in input reports. No checksum, no transaction id. Every command but the remote-mode ones is preceded by "set remote mode" (`[e1]` with argument 1), which changes the dongle's state and is therefore never sent in a read-only session.
+- **Macronix "PA"** ([`proto/mxic.rs`](../crates/rzproto/src/proto/mxic.rs)): BlackShark V2 Pro (2023), Barracuda Pro and Barracuda. Output report 2 of 64 bytes, `[02, 80, n+5, 00, 00, 'P', 'A', type, 00, n, command…]` (type `08`, or `0E` for remote-mode commands); the first Barracuda dongles use report 1 and a shorter header. After a write, input report 2 is polled: `'O'` accepted, `'F'` failed, else the write is sent again. Replies are `'P' 'I'` sub-frames in input reports. No checksum, no transaction id. Every command but the remote-mode ones is preceded by "set remote mode" (`[e1]` with argument 1), which changes the dongle's state and is therefore never sent in a read-only session. Outside one it goes out before reads too, with no read first and no read back: an exception listed in section [5](#5-safety-rules-for-untested-devices).
 - **Routed audio output reports**: section [4.2](#42-routed-audio-output-reports).
 - **Bluetooth LE** ([`proto/kitty.rs`](../crates/rzproto/src/proto/kitty.rs)): the Kitty Bluetooth headsets. Service `416d656c-2d52-617a-6572-424c4501f40a`; the command alone, written to characteristic `416d0000-…`, answered as one notification of `416d0001-…`. Notifications `[record, 2, len, data…]` are the headset's own events and are skipped. A request with no answer in time is sent once more 30 ms later.
 
@@ -639,7 +639,7 @@ Older Kraken headsets. Every request is an output report of 37 bytes; its report
 
 ### 4.7 Ripsaw HD capture card
 
-[`proto/ripsaw.rs`](../crates/rzproto/src/proto/ripsaw.rs), [`cap/capture.rs`](../crates/rzproto/src/cap/capture.rs). Feature report `5A` of 17 bytes: the command at byte 1, arguments from byte 7. Every request is followed by a get of the same report; the answer's data start at byte 6. No checksum, no transaction id. Before its first request to a card, a session sends an initialisation report once. Settings: five audio channels' volume (0 to 100) and mute, the HDMI input's status, firmware, serial and edition.
+[`proto/ripsaw.rs`](../crates/rzproto/src/proto/ripsaw.rs), [`cap/capture.rs`](../crates/rzproto/src/cap/capture.rs). Feature report `5A` of 17 bytes: the command at byte 1, arguments from byte 7. Every request is followed by a get of the same report; the answer's data start at byte 6. No checksum, no transaction id. Before its first request to a card, a session sends an initialisation report once: the report id and the chip vendor's name in ASCII, as Synapse does when it opens the card. It is a handshake, not a read, and carries no setting; a read-only session sends it too (section [5](#5-safety-rules-for-untested-devices)). Settings: five audio channels' volume (0 to 100) and mute, the HDMI input's status, firmware, serial and edition.
 
 ### 4.8 The AIO cooler's 64-byte reports
 
@@ -676,7 +676,7 @@ The ledger is per process and per device: product id plus the device's container
 
 **Read back after write.** After a write, the setting is read again and compared with what was written; a difference fails with "the device did not keep …: it reads back another value" (`Error::NotKept`, `Session::kept`).
 
-**The exceptions** are the writes the firmware has no read for (`Unreadable` in [`session.rs`](../crates/rzproto/src/session.rs)). All but the last row go through `Session::may_write_unreadable`, which still refuses them in read-only mode and still needs the named read first. The Core X's fan speed goes through the ordinary `Session::may_write` instead, so it needs a read of the fan's setting first, and is read back in part:
+**The exceptions** are the writes the firmware has no read for, and one whose read rzproto cannot use (`Unreadable` in [`session.rs`](../crates/rzproto/src/session.rs)). All but the last row go through `Session::may_write_unreadable`, which still refuses them in read-only mode and still needs the named read first. The Core X's fan speed goes through the ordinary `Session::may_write` instead, so it needs a read of the fan's setting first, and is read back in part:
 
 | Write | Read needed first | Read back |
 |---|---|---|
@@ -685,11 +685,14 @@ The ledger is per process and per device: product id plus the device's container
 | A laptop's mute LEDs (`18/04`) | none: they only show the host's mute state | no |
 | A controller's USB mode (`00/53`) | the USB mode | no: the controller leaves the bus |
 | Resetting a profile to the firmware's defaults (`05/0b`) | the profile list | no |
+| The Macronix dongles' "set remote mode" (`e1 01`, section [4.3](#43-the-audio-opcode-set)) | none: it goes out before every other command, reads included | no |
 | The Core X's fixed fan speed (`0d/01`) | the fan's setting, as for any write | only its manual mode; the speed is not compared |
+
+"Set remote mode" is the only write that is sent without being asked for: Synapse sends it before each command to these dongles, so rzproto does too, and a read of the battery sends it first. The dongle has a "get remote mode" command (`e0`), but Synapse never sends it and the layout of its answer is not known, so rzproto neither reads the mode first nor reads it back.
 
 **Device mode.** On untested devices only normal mode can be set (section [1.10](#110-coexisting-with-synapse)).
 
-**Read-only sessions.** `rzctl dump` and rztray's **Save diagnostics** open read-only sessions (`Session::set_read_only`): any request that is not a read fails with "read-only session: … not sent" (`Error::ReadOnly`) before any I/O. On the 90-byte report a read is a command id with bit 7 set; the other families mark their requests as reads or writes (the Macronix "set remote mode" counts as a write). `--probe` adds a fixed list of read commands (`dump::PROBE_READS`, and the GATT framing's own).
+**Read-only sessions.** `rzctl dump` and rztray's **Save diagnostics** open read-only sessions (`Session::set_read_only`): any request that is not a read fails with "read-only session: … not sent" (`Error::ReadOnly`) before any I/O. On the 90-byte report a read is a command id with bit 7 set; the other families mark their requests as reads or writes (the Macronix "set remote mode" counts as a write, so a read-only session reads nothing from those dongles). One request that is not a read is sent in a read-only session: the Ripsaw HD's initialisation report (section [4.7](#47-ripsaw-hd-capture-card)), a fixed handshake that carries no setting and that the card's reads need. `--probe` adds a fixed list of read commands (`dump::PROBE_READS`, and the GATT framing's own).
 
 **Raw commands.** `rzctl raw CLASS ID SIZE [BYTE...]` sends a 90-byte report as given. It skips the read-before-write rule (and prints a warning on untested devices) but not read-only mode.
 

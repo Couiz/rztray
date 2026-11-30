@@ -14,7 +14,9 @@
 //! When it opens the card, Synapse first sends a "custom command init"
 //! report: the report id, then the chip vendor's name in ASCII
 //! ([`INIT`]). The capability code sends it once per device before its
-//! first request (`cap::capture`).
+//! first request (`cap::capture`), in read-only sessions too: it is a
+//! handshake, not a read, and is sent as one because it carries no
+//! setting.
 //!
 //! From Synapse's code, not checked on hardware.
 
@@ -92,7 +94,7 @@ pub fn request(cmd: u8, args: &[u8]) -> Result<[u8; LEN]> {
 /// Sends `report` and returns the answer, the whole report (id at [0],
 /// data from [`DATA_AT`]). `read` marks a request that changes nothing:
 /// read-only sessions send only those.
-pub fn exchange(port: &mut Port<'_>, report: &[u8; LEN], read: bool) -> Result<[u8; LEN]> {
+pub(crate) fn exchange(port: &mut Port<'_>, report: &[u8; LEN], read: bool) -> Result<[u8; LEN]> {
     let r = port.request(
         &Request {
             bytes: report,

@@ -10,7 +10,7 @@ body:
         - `rzctl dump --out dump.txt`
         - **Save diagnostics** on the device's Power & device page in rztray
 
-        A dump only reads from the device, and the serial number is masked except for its last four characters. Check the file before you attach it.
+        A dump only reads from the device. The serial number is masked except for its last four characters, and the names of onboard profiles are masked whole. Check the file before you attach it.
   - type: input
     id: model
     attributes:

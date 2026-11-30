@@ -291,7 +291,13 @@ impl BleSession {
     /// Sends a request and returns the answer's data, failing on any
     /// status but OK. Raw access: the caller checks what it sends; a
     /// read-only session sends only reads.
-    pub fn request(&mut self, cmd: Command, arg0: u8, arg1: u8, data: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn request(
+        &mut self,
+        cmd: Command,
+        arg0: u8,
+        arg1: u8,
+        data: &[u8],
+    ) -> Result<Vec<u8>> {
         if self.read_only && !cmd.is_read() {
             return Err(Error::ReadOnly(format!("{cmd}")));
         }

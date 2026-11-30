@@ -18,8 +18,11 @@
 //!     [`Session::may_write_unreadable`], which still refuses them in
 //!     read-only mode and, where the entry has a read that shows the
 //!     device answers that family (the variant's gate), still needs it
-//!     first; mute LEDs have no gate. Nothing is read back after them;
-//!     their functions say so.
+//!     first; mute LEDs and the Macronix dongles' remote mode have no
+//!     gate. Nothing is read back after them; their functions say so.
+//!     Remote mode ([`Unreadable::RemoteMode`]) is the only one that
+//!     goes out on its own, before each command of its family, reads
+//!     included.
 //!   - **Partly read back** ([`Unreadable::FanSpeed`]): the write goes
 //!     through [`Session::may_write`] like any other, so its setting must
 //!     be read first, and the part that has a read (the fan's manual
@@ -471,6 +474,10 @@ impl Session {
     /// The 90-byte report channel, for raw commands (`rzctl raw`). Raw
     /// commands bypass the write-after-read rule but not read-only mode.
     /// Fails on the other families' sessions.
+    ///
+    /// Public for `rzctl raw` (and `tests/live_timing.rs`, which only
+    /// reads). Nothing else may send through it: settings are written by
+    /// the capability modules, which keep the rule.
     pub fn p25(&mut self) -> Result<P25Port<'_>> {
         if self.p25.is_none() {
             return Err(not_p25(self.info));
@@ -486,6 +493,13 @@ impl Session {
 
     /// Raw report access to the channel collection, for the families
     /// other than the 90-byte report (and raw feature reports on any channel).
+    ///
+    /// A [`Port`] keeps read-only mode but not the write-after-read rule,
+    /// which is the capability code's. It is public only because
+    /// `tests/live_timing.rs` times a device's answers through
+    /// [`Port::send`] and [`Port::get_feature`], with reads; the rest of a
+    /// port is rzproto's own, and neither rzctl nor rztray sends through
+    /// one.
     pub fn port(&mut self) -> Port<'_> {
         Port {
             io: self.io.as_mut(),
@@ -495,8 +509,9 @@ impl Session {
     }
 
     /// Raw report access to the entry's auxiliary collection (ARGB
-    /// frames, laptop lighting frames, second endpoints).
-    pub fn aux(&mut self) -> Result<Port<'_>> {
+    /// frames, laptop lighting frames, second endpoints). rzproto's own:
+    /// a port does not keep the write-after-read rule.
+    pub(crate) fn aux(&mut self) -> Result<Port<'_>> {
         let io = match &mut self.aux {
             Aux::Open { io, .. } => io.as_mut(),
             Aux::Missing(why) => return Err(Error::Unsupported(why.clone())),
@@ -685,7 +700,8 @@ impl Session {
 }
 
 /// The writes that are not read back in full, because the firmware has
-/// no read for (part of) what they set: the only exceptions to the
+/// no read for (part of) what they set, or none whose answer rzproto
+/// knows ([`Unreadable::RemoteMode`]): the only exceptions to the
 /// write-after-read rule (module documentation). All but
 /// [`Unreadable::FanSpeed`] have no read-back at all and are sent through
 /// [`Session::may_write_unreadable`]; `FanSpeed` is read back in part.
@@ -718,6 +734,14 @@ pub enum Unreadable {
     /// [`Session::may_write`], so it needs a read of the fan's setting
     /// first).
     FanSpeed,
+    /// The Macronix dongles' remote mode ("Set Remote Mode", `e1 01`;
+    /// [`crate::proto::mxic`]), which puts the dongle under the host's
+    /// control. Synapse sends it before every other command, reads
+    /// included, and so does rzproto: it is the only write that goes out
+    /// before a read. Needs no read first and is not read back: Synapse
+    /// never sends "Get Remote Mode" (`e0`), and the layout of its answer
+    /// is not known.
+    RemoteMode,
 }
 
 impl fmt::Display for Unreadable {
@@ -729,6 +753,7 @@ impl fmt::Display for Unreadable {
             Unreadable::UsbMode => "USB mode",
             Unreadable::ProfileReset => "profile reset",
             Unreadable::FanSpeed => "fixed fan speed",
+            Unreadable::RemoteMode => "remote mode",
         })
     }
 }
@@ -941,7 +966,9 @@ fn open_aux(
     }
 }
 
-/// Raw 90-byte report access to a session.
+/// Raw 90-byte report access to a session: a request goes out as given,
+/// without the write-after-read rule (read-only mode still holds). Public
+/// for `rzctl raw`; see [`Session::p25`].
 pub struct P25Port<'a> {
     s: &'a mut Session,
 }
@@ -951,12 +978,6 @@ impl P25Port<'_> {
     /// status.
     pub fn exchange(&mut self, cmd: Command, args: &[u8]) -> Result<Report> {
         self.s.exchange(cmd, args)
-    }
-
-    /// Sends a request and returns the response data, failing on any
-    /// status but OK.
-    pub fn command(&mut self, cmd: Command, args: &[u8]) -> Result<Vec<u8>> {
-        self.s.command(cmd, args)
     }
 
     /// The engine: frame, transaction ids and timing.
@@ -1091,6 +1112,8 @@ impl Port<'_> {
     /// shorter ones are padded with zeros to it: feature reports here
     /// (the trace shows the padded report), output reports by the
     /// collection.
+    ///
+    /// Public for `tests/live_timing.rs` ([`Session::port`]).
     pub fn send(&mut self, how: SendAs, bytes: &[u8], read: bool) -> Result<()> {
         check(self.read_only, read, bytes)?;
         send(self.io, self.log.as_deref_mut(), how, bytes)
@@ -1105,18 +1128,18 @@ impl Port<'_> {
 
     /// Asks for the input report `id`, `len` bytes with the id
     /// (`HidD_GetInputReport`), padded like [`get_feature`](Self::get_feature).
-    pub fn get_input(&mut self, id: u8, len: usize) -> Result<Vec<u8>> {
+    pub(crate) fn get_input(&mut self, id: u8, len: usize) -> Result<Vec<u8>> {
         get(self.io, self.log.as_deref_mut(), Via::Control, id, len)
     }
 
     /// The next input report, waiting up to `timeout`; `None` when none
     /// came.
-    pub fn read_input(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn read_input(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
         read_input(self.io, self.log.as_deref_mut(), timeout)
     }
 
     /// Drops the input reports queued so far.
-    pub fn flush(&mut self) -> Result<()> {
+    pub(crate) fn flush(&mut self) -> Result<()> {
         Ok(reports(self.io)?.flush()?)
     }
 
@@ -1126,7 +1149,7 @@ impl Port<'_> {
     /// (an echoed opcode or transaction id, a report id, not "busy");
     /// its errors end the request. No answer in time is an
     /// [`io::ErrorKind::TimedOut`] error.
-    pub fn request(
+    pub(crate) fn request(
         &mut self,
         req: &Request<'_>,
         mut matcher: impl FnMut(&[u8]) -> Result<Verdict>,
@@ -2072,8 +2095,14 @@ mod tests {
         s.may_write_unreadable(Unreadable::UsbMode, Some(gate))
             .unwrap();
         s.may_write_unreadable(Unreadable::MuteLed, None).unwrap();
+        s.may_write_unreadable(Unreadable::RemoteMode, None)
+            .unwrap();
         s.set_read_only(true);
-        for what in [Unreadable::UsbMode, Unreadable::MuteLed] {
+        for what in [
+            Unreadable::UsbMode,
+            Unreadable::MuteLed,
+            Unreadable::RemoteMode,
+        ] {
             match s.may_write_unreadable(what, Some(gate)) {
                 Err(Error::ReadOnly(m)) => assert_eq!(m, what.to_string()),
                 r => panic!("{r:?}"),

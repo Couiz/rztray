@@ -226,6 +226,11 @@ impl KbdLayout {
 /// The BlackWidow V3 Pro. Shares the report format and the identity, power
 /// and battery commands with the mouse; every command is encoded by the
 /// capability modules ([`crate::cap`]).
+///
+/// Like [`Device`], it talks to whatever its transport reaches as the
+/// verified entry, outside the write-after-read rule, and is public for
+/// the frame tests only: rztray and rzctl open the connected product's
+/// entry with [`crate::Session::open`].
 pub struct Keyboard<T: Transport> {
     dev: Device<T>,
 }
@@ -242,7 +247,7 @@ impl<T: Transport + 'static> Keyboard<T> {
     }
 
     /// A keyboard on a 90-byte report channel from the catalog.
-    pub fn with_p25(transport: T, p25: P25) -> Self {
+    pub(crate) fn with_p25(transport: T, p25: P25) -> Self {
         let info = verified_entry(Category::Keyboard, transport.link());
         Self::with_entry(transport, info, p25)
     }
@@ -260,7 +265,8 @@ impl<T: Transport> Keyboard<T> {
         self.dev.link()
     }
 
-    /// The underlying device, for raw commands.
+    /// The underlying device, for raw commands (public for the frame
+    /// tests, see [`Keyboard`]).
     pub fn device(&mut self) -> &mut Device<T> {
         &mut self.dev
     }

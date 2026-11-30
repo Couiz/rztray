@@ -250,7 +250,7 @@ fn refused(c: u8, status: u8) -> Error {
 /// Sends command `c` with `payload` through `port` and waits for its
 /// answer, or only sends it when the cooler does not answer it
 /// ([`answers`]; `None` then). Read-only ports send only reads.
-pub fn exchange(port: &mut Port<'_>, c: u8, payload: &[u8]) -> Result<Option<Answer>> {
+pub(crate) fn exchange(port: &mut Port<'_>, c: u8, payload: &[u8]) -> Result<Option<Answer>> {
     let bytes = request(c, payload)?;
     let reply = if answers(c) {
         ReplyAs::Input

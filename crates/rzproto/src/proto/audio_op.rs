@@ -402,14 +402,15 @@ pub trait Framing: Sync {
     /// Sends a request on the session's channel and returns its reply's
     /// data after `req.expect` (empty when it expects none). No answer,
     /// or none that matches, is an [`std::io::ErrorKind::TimedOut`]
-    /// error. Read-only sessions send only reads.
+    /// error. Read-only sessions send only reads. The write-after-read
+    /// rule is the caller's: only the capability modules call this.
     fn exchange(&self, s: &mut Session, req: &Request<'_>) -> Result<Vec<u8>>;
 }
 
 /// Sends `cmd` with `args` and returns its reply's value: the bytes after
 /// the reply's header, at least `cmd.reply` of them (more when the
 /// framing's sub-frame carries more; any number for [`ANY_LEN`]).
-pub fn send(f: &dyn Framing, s: &mut Session, cmd: Cmd, args: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn send(f: &dyn Framing, s: &mut Session, cmd: Cmd, args: &[u8]) -> Result<Vec<u8>> {
     let req = cmd.request(args)?;
     let (head, args) = req.split_at(HEADER_LEN);
     let expect = cmd.expect();
@@ -437,12 +438,12 @@ pub fn send(f: &dyn Framing, s: &mut Session, cmd: Cmd, args: &[u8]) -> Result<V
 
 /// A read's value, exactly `cmd.reply` bytes (all that came for
 /// [`ANY_LEN`]).
-pub fn get(f: &dyn Framing, s: &mut Session, cmd: Cmd) -> Result<Vec<u8>> {
+pub(crate) fn get(f: &dyn Framing, s: &mut Session, cmd: Cmd) -> Result<Vec<u8>> {
     get_with(f, s, cmd, &[])
 }
 
 /// A read that names what it reads (an index).
-pub fn get_with(f: &dyn Framing, s: &mut Session, cmd: Cmd, args: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn get_with(f: &dyn Framing, s: &mut Session, cmd: Cmd, args: &[u8]) -> Result<Vec<u8>> {
     let mut v = send(f, s, cmd, args)?;
     if cmd.reply != ANY_LEN {
         v.truncate(usize::from(cmd.reply));
@@ -451,13 +452,13 @@ pub fn get_with(f: &dyn Framing, s: &mut Session, cmd: Cmd, args: &[u8]) -> Resu
 }
 
 /// A read of one byte.
-pub fn get_byte(f: &dyn Framing, s: &mut Session, cmd: Cmd) -> Result<u8> {
+pub(crate) fn get_byte(f: &dyn Framing, s: &mut Session, cmd: Cmd) -> Result<u8> {
     Ok(get(f, s, cmd)?[0])
 }
 
 /// A write. Its reply's one byte is not checked: Synapse does not look
 /// at it, and what it means is not known.
-pub fn set(f: &dyn Framing, s: &mut Session, cmd: Cmd, args: &[u8]) -> Result<()> {
+pub(crate) fn set(f: &dyn Framing, s: &mut Session, cmd: Cmd, args: &[u8]) -> Result<()> {
     send(f, s, cmd, args).map(drop)
 }
 

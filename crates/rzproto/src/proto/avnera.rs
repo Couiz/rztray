@@ -110,7 +110,7 @@ pub fn data<'a>(answer: &'a [u8], read: &Read) -> Option<&'a [u8]> {
 /// Sends a read and returns its answer's data. Answers with another
 /// header (the answer to an earlier request, still in the report) are
 /// skipped until the timing runs out.
-pub fn read(port: &mut Port<'_>, r: &Read) -> Result<Vec<u8>> {
+pub(crate) fn read(port: &mut Port<'_>, r: &Read) -> Result<Vec<u8>> {
     let bytes = request(r.cmd, &[])?;
     let answer = port.request(
         &Request {
@@ -134,7 +134,7 @@ pub fn read(port: &mut Port<'_>, r: &Read) -> Result<Vec<u8>> {
 }
 
 /// Sends a write: `cmd` (it starts with [`WRITE`]) with `args` after it.
-pub fn write(port: &mut Port<'_>, cmd: &[u8], args: &[u8]) -> Result<()> {
+pub(crate) fn write(port: &mut Port<'_>, cmd: &[u8], args: &[u8]) -> Result<()> {
     let bytes = request(cmd, args)?;
     port.send(SendAs::Feature, &bytes, cmd[0] == READ)
 }

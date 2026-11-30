@@ -81,10 +81,18 @@ pub(crate) fn dongle_firmware_93(s: &mut Session) -> Result<Firmware> {
     Ok(Firmware([d[0], d[1], d[2], d[3]]))
 }
 
+/// The serial number, `00/82`: the printable ASCII before the first
+/// NUL, as the other families read theirs. The string goes to a console
+/// and a window as it is, so no other byte of the answer gets there (a
+/// control character could start a terminal escape sequence).
 pub(crate) fn serial_82(s: &mut Session) -> Result<String> {
     let d = s.query(cmd::SERIAL_GET, &[], 1)?;
     let end = d.iter().position(|&b| b == 0).unwrap_or(d.len());
-    Ok(String::from_utf8_lossy(&d[..end]).into_owned())
+    Ok(d[..end]
+        .iter()
+        .filter(|b| (32..127).contains(*b))
+        .map(|&b| b as char)
+        .collect())
 }
 
 /// `00/86` byte 1: 0 black, 128 white, others colour variants.
@@ -241,6 +249,18 @@ mod tests {
                 "00/84 [new] n=2 0000"
             ]
         );
+    }
+
+    #[test]
+    fn serials_are_printable_ascii() {
+        let fake = testing::fake();
+        fake.answer(0x00, 0x82, b"XX0000T00001234\0junk");
+        let mut s = testing::session(&TEST_MOUSE, &fake);
+        assert_eq!(serial(&mut s).unwrap(), "XX0000T00001234");
+        // An escape sequence, a C1 control and bytes that are no UTF-8
+        // are dropped, not passed on.
+        fake.answer(0x00, 0x82, b"\x1b[2JXX\x9b00\xff\x7f\t12 34\0");
+        assert_eq!(serial(&mut s).unwrap(), "[2JXX0012 34");
     }
 
     #[test]
