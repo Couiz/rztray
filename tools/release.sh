@@ -27,6 +27,8 @@
 #       "--latest=false", so an older version published last never takes
 #       "latest" from a newer one.
 set -euo pipefail
+# An exported CDPATH would send a relative cd elsewhere, and make it print.
+unset CDPATH
 
 die() { echo "release.sh: $*" >&2; exit 1; }
 
