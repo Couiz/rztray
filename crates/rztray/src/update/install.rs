@@ -9,8 +9,10 @@
 //!    every exe to fetch ([`super::sums`]).
 //! 4. Each exe is fetched to `X.exe.new`, created new beside it, and its
 //!    digest compared with the sums'.
-//! 5. Only once every exe is down and right are they swapped in
-//!    ([`super::swap`]), all or nothing.
+//! 5. Once every exe is down and right, each `.new` is read back from
+//!    disk and its digest compared again: the first one waited, closed,
+//!    while the others came down.
+//! 6. Only then are they swapped in ([`super::swap`]), all or nothing.
 //!
 //! Every URL is built from [`REPO`], the parsed version and a fixed asset
 //! name ([`asset_path`]). Any failure before the swap, and a swap that was
@@ -64,6 +66,67 @@ pub fn asset_path(v: &Version, a: Asset) -> String {
     format!("{repo}/releases/download/v{v}/{}", a.name())
 }
 
+/// Where a redirect sends a download: the host to ask next, over HTTPS on
+/// its usual port, and the path with its query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Redirect {
+    pub host: String,
+    pub path: String,
+}
+
+/// Whether a download may be asked of `host`: [`super::HOST`], or a host
+/// under `githubusercontent.com`, where GitHub serves release files from
+/// (`release-assets.githubusercontent.com` today,
+/// `objects.githubusercontent.com` before it). In lower case, as plain
+/// labels: no port, no user, no address in brackets.
+fn asset_host(host: &str) -> bool {
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    host.split('.').all(label) && (host == super::HOST || host.ends_with(".githubusercontent.com"))
+}
+
+/// Where the `Location` that `from` answered with leads, when a download
+/// may follow it: an `https://` URL on a host [`asset_host`] accepts (port
+/// 443 or none), or a path on `from` itself. Anything else is `None`:
+/// plain http, another host or port, a user in the URL, a path relative to
+/// the current one, a character outside printable ASCII. A fragment is
+/// dropped; it is never sent.
+pub fn redirect(from: &str, location: &str) -> Option<Redirect> {
+    let location = location.split('#').next().unwrap_or("");
+    if !location.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    if location.starts_with('/') {
+        // `//host/...` names another host without a scheme.
+        return (!location.starts_with("//")).then(|| Redirect {
+            host: from.to_string(),
+            path: location.to_string(),
+        });
+    }
+    const SCHEME: &str = "https://";
+    let scheme = location.get(..SCHEME.len())?;
+    if !scheme.eq_ignore_ascii_case(SCHEME) {
+        return None;
+    }
+    let rest = &location[SCHEME.len()..];
+    let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let host = authority
+        .strip_suffix(":443")
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    asset_host(&host).then(|| Redirect {
+        host,
+        path: if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/{path}")
+        },
+    })
+}
+
 /// A file downloaded: its length and SHA-256, as streamed to disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Downloaded {
@@ -77,7 +140,8 @@ pub struct Downloaded {
 pub enum DownloadError {
     /// 404 (or 410): the release has no such file.
     NotFound,
-    /// Another final status than 200, a redirect not followed included.
+    /// Another final status than 200, a redirect not followed
+    /// ([`redirect`] refused where it led) included.
     Status(u16),
     /// Longer than allowed, announced or received.
     TooLarge,
@@ -148,7 +212,8 @@ pub enum Failure {
     Download(Asset, DownloadError),
     /// The sums were refused or lack the asset.
     Sums(Asset, SumsError),
-    /// The asset's digest is not the one in the sums.
+    /// The asset's digest is not the one in the sums: as downloaded, or
+    /// as its `.new` is on disk just before the swap.
     Mismatch(Asset),
     /// The swap was refused, rolled back or broken: see its steps.
     Swap(Swapped),
@@ -216,7 +281,8 @@ pub fn install_with(
             left: left.into_iter().map(|(_, p)| p).collect(),
         });
     }
-    let result = fetch_all(v, dir, &targets, fetcher).and_then(|()| {
+    let result = fetch_all(v, dir, &targets, fetcher).and_then(|wanted| {
+        still_right(fs, dir, &wanted)?;
         let names: Vec<&str> = targets.iter().map(|a| a.name()).collect();
         match commit(&mut || swap::swap(fs, dir, &names)) {
             Some(Swapped::Done(_)) => Ok(targets.clone()),
@@ -263,13 +329,28 @@ pub fn outcome_of(r: &Result<Vec<Asset>, Failed<Failure>>, folder: &str) -> Outc
     }
 }
 
-/// Steps 3 and 4: the sums, then each exe to `.new`, checked.
+/// Step 5: every `.new`, as it is on disk now, still has the digest the
+/// sums give. A download is hashed as it is written and its file closed;
+/// the renames come later, by name, after the other downloads. A `.new`
+/// that changed in between, or cannot be read, is not swapped in.
+fn still_right(fs: &impl Fs, dir: &Path, wanted: &[(Asset, Digest)]) -> Result<(), Failure> {
+    for (a, want) in wanted {
+        let on_disk = fs.sha256(&beside(dir, a.name(), ".new"));
+        if on_disk.ok().as_ref() != Some(want) {
+            return Err(Failure::Mismatch(*a));
+        }
+    }
+    Ok(())
+}
+
+/// Steps 3 and 4: the sums, then each exe to `.new`, checked. Returns the
+/// digest each exe must have.
 fn fetch_all(
     v: &Version,
     dir: &Path,
     targets: &[Asset],
     fetcher: &mut impl Downloader,
-) -> Result<(), Failure> {
+) -> Result<Vec<(Asset, Digest)>, Failure> {
     let sums = fetcher
         .bytes(&asset_path(v, Asset::Sums), Asset::Sums.max())
         .map_err(|e| Failure::Download(Asset::Sums, e))?;
@@ -278,7 +359,7 @@ fn fetch_all(
         let d = sums::digest_of(&sums, a.name()).map_err(|e| Failure::Sums(a, e))?;
         wanted.push((a, d));
     }
-    for (a, want) in wanted {
+    for &(a, want) in &wanted {
         let dest = beside(dir, a.name(), ".new");
         let got = fetcher
             .file(&asset_path(v, a), &dest, a.max())
@@ -287,7 +368,7 @@ fn fetch_all(
             return Err(Failure::Mismatch(a));
         }
     }
-    Ok(())
+    Ok(wanted)
 }
 
 #[cfg(test)]
@@ -393,6 +474,83 @@ mod tests {
         );
         assert_eq!(Asset::Sums.max(), MAX_SUMS as u64);
         assert_eq!(Asset::Rztray.max(), MAX_EXE);
+    }
+
+    #[test]
+    fn a_redirect_is_followed_only_to_github() {
+        let to = |host: &str, path: &str| {
+            Some(Redirect {
+                host: host.into(),
+                path: path.into(),
+            })
+        };
+        let from = super::super::HOST;
+        // What GitHub answers a release asset with, shortened.
+        assert_eq!(
+            redirect(
+                from,
+                "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=a%2Bb%3D&response-content-disposition=attachment%3B%20filename%3Drztray.exe"
+            ),
+            to(
+                "release-assets.githubusercontent.com",
+                "/github-production-release-asset/1/2?sp=r&sig=a%2Bb%3D&response-content-disposition=attachment%3B%20filename%3Drztray.exe"
+            )
+        );
+        assert_eq!(
+            redirect(from, "https://objects.githubusercontent.com/a"),
+            to("objects.githubusercontent.com", "/a")
+        );
+        assert_eq!(
+            redirect(from, "HTTPS://GitHub.com:443/Couiz/rztray/x#top"),
+            to("github.com", "/Couiz/rztray/x")
+        );
+        assert_eq!(
+            redirect(from, "https://github.com?x=1"),
+            to("github.com", "/?x=1")
+        );
+        assert_eq!(redirect(from, "https://github.com"), to("github.com", "/"));
+        // A path on the host that answered.
+        assert_eq!(
+            redirect("objects.githubusercontent.com", "/b?c=d"),
+            to("objects.githubusercontent.com", "/b?c=d")
+        );
+        for refused in [
+            "",
+            "#x",
+            "x",
+            "../x",
+            "//evil.example/x",
+            "http://github.com/x",
+            "ftp://github.com/x",
+            "https:/github.com/x",
+            "https:///x",
+            "https://evil.example/x",
+            "https://github.com.evil.example/x",
+            "https://evilgithub.com/x",
+            "https://www.github.com/x",
+            "https://githubusercontent.com/x",
+            "https://.githubusercontent.com/x",
+            "https://a..githubusercontent.com/x",
+            "https://evilgithubusercontent.com/x",
+            "https://x.githubusercontent.com.evil.example/x",
+            "https://github.com:8443/x",
+            "https://github.com:/x",
+            "https://github.com@evil.example/x",
+            "https://evil.example@github.com/x",
+            "https://user:pw@github.com/x",
+            "https://evil.example\\@github.com/x",
+            "https://github.com\\evil.example/x",
+            "https://github.com%2eevil.example/x",
+            "https://[::1]/x",
+            "https://140.82.121.3/x",
+            "https://github.com/a b",
+            "https://github.com/a\r\nHost: evil.example",
+            "https://github.com/\u{17c}",
+            "https://xn--githb-0ra.com/x",
+            "https://g\u{131}thub.com/x",
+        ] {
+            assert_eq!(redirect(from, refused), None, "{refused:?}");
+        }
     }
 
     #[test]
@@ -505,6 +663,56 @@ mod tests {
             Err(Failure::Mismatch(Asset::Rzctl).into())
         );
         as_before(&d);
+    }
+
+    /// A release whose `rztray.exe.new` is changed on disk (`Some`: what
+    /// is written over it; `None`: removed) while rzctl comes down.
+    struct Altering<'a>(Fake, &'a Path, Option<&'static str>);
+
+    impl Downloader for Altering<'_> {
+        fn bytes(&mut self, path: &str, max: u64) -> Result<Vec<u8>, DownloadError> {
+            self.0.bytes(path, max)
+        }
+
+        fn file(
+            &mut self,
+            path: &str,
+            dest: &Path,
+            max: u64,
+        ) -> Result<Downloaded, Failed<DownloadError>> {
+            let r = self.0.file(path, dest, max);
+            if path == super::asset_path(&v(), Asset::Rzctl) {
+                let first = self.1.join("rztray.exe.new");
+                match self.2 {
+                    Some(body) => std::fs::write(first, body).unwrap(),
+                    None => std::fs::remove_file(first).unwrap(),
+                }
+            }
+            r
+        }
+    }
+
+    #[test]
+    fn a_new_file_changed_before_the_swap_is_not_swapped_in() {
+        for change in [Some("tray 2, altered"), Some(""), None] {
+            let d = installed(true);
+            let release = Fake::release(&[(Asset::Rztray, "tray 2"), (Asset::Rzctl, "ctl 2")]);
+            let mut f = Altering(release, &d.0, change);
+            let r = install(&v(), &d.0, &mut f, &mut RealFs);
+            assert_eq!(
+                r,
+                Err(Failure::Mismatch(Asset::Rztray).into()),
+                "{change:?}"
+            );
+            assert_eq!(
+                outcome_of(&r, "F"),
+                Outcome::Failed {
+                    why: Why::Checksum,
+                    left: vec![]
+                }
+            );
+            as_before(&d);
+        }
     }
 
     #[test]
@@ -739,6 +947,9 @@ mod tests {
         impl Fs for Raced {
             fn kind(&self, p: &Path) -> Kind {
                 swap::RealFs.kind(p)
+            }
+            fn sha256(&self, p: &Path) -> std::io::Result<Digest> {
+                swap::RealFs.sha256(p)
             }
             fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
                 swap::RealFs.rename(from, to)

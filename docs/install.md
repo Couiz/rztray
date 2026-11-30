@@ -4,7 +4,7 @@ The short version is in the [README](../README.md#install). This page has the de
 
 ## Install
 
-rztray has no installer. Download `rztray-X.Y.Z-windows-x64.zip` from the [latest release](../../../releases/latest), unpack it to a folder of your own (e.g. `%LOCALAPPDATA%\Programs\rztray`) and run `rztray.exe`. The zip holds both programs, the licence and the README; the release also has the two exes on their own. To start rztray with Windows, turn on "Start with Windows" in its settings.
+rztray has no installer. Download `rztray-X.Y.Z-windows-x64.zip` from the [latest release](../../../releases/latest), unpack it to a folder of your own (e.g. `%LOCALAPPDATA%\Programs\rztray`) and run `rztray.exe`. The zip holds both programs, the licence and the README; the release also has the two exes on their own. To start rztray with Windows, turn on "Start with Windows" in its settings. That stores the path of `rztray.exe`; if you move its folder later, rztray corrects the entry the next time it starts, once nothing is left at the old path.
 
 ## Checking the download
 
@@ -27,9 +27,9 @@ Releases made while the repository is public carry a build provenance attestatio
 
 rztray checks whether a newer release is out: about 20 seconds after it starts (skipped while a fullscreen game or presentation runs) and when the settings window opens, at most once a day. The check is one HTTPS `HEAD` request to `https://github.com/Couiz/rztray/releases/latest`, sent through the system's proxy settings with `User-Agent: rztray/<version>` and nothing else: no cookies, no credentials, no identifiers, no device information. GitHub answers with a redirect to the latest release's tag, which rztray reads without following it. A newer version shows on the "rztray settings" page and as a line in the tray menu; **Release notes** opens its page. Turn "Check for updates" off on the "rztray settings" page and nothing is requested.
 
-Installing it is one click: **Install**, beside "Release notes", asks first, then downloads the release's `SHA256SUMS`, `rztray.exe` and (if it is installed beside it) `rzctl.exe` from `https://github.com/Couiz/rztray/releases/download/vX.Y.Z/`, the same way as the check (no cookies, no credentials). Each file is checked against `SHA256SUMS` before anything is replaced; then the old exes are renamed to `.old`, the new ones put in their place, and rztray says so, exits and starts again. If a rename fails, the ones before it are undone; if undoing fails too, rztray says exactly which file to rename back, and in which folder. Exiting rztray, or signing out, waits briefly for renames under way, and none start after that. The `.old` files go at the next start. Your device settings are not touched. If the download or the check fails, the program files stay as they were and the settings page says why. The exes are not signed: the checksums guard against a download that was corrupted or swapped on the way from GitHub, not against a release that was itself compromised.
+Installing it is one click: **Install**, beside "Release notes", asks first, then downloads the release's `SHA256SUMS`, `rztray.exe` and (if it is installed beside it) `rzctl.exe` from `https://github.com/Couiz/rztray/releases/download/vX.Y.Z/`, the same way as the check (no cookies, no credentials). GitHub answers each of these with a redirect to the host that serves the file (`release-assets.githubusercontent.com` at the time of writing). rztray follows a redirect only over HTTPS and only to github.com or a host under `githubusercontent.com`; any other redirect fails the install, and no other host is asked. Each file is checked against `SHA256SUMS` as it is downloaded, and read back from disk and checked again just before anything is replaced; then the old exes are renamed to `.old`, the new ones put in their place, and rztray says so, exits and starts again. If a rename fails, the ones before it are undone; if undoing fails too, rztray says exactly which file to rename back, and in which folder. Exiting rztray, or signing out, waits briefly for renames under way, and none start after that. The `.old` files go at the next start. Your device settings are not touched. If the download or the check fails, the program files stay as they were and the settings page says why. The exes are not signed, and the checksums come from GitHub over the same HTTPS connection as the files: they guard against a download that was cut short, corrupted or not the release's file, not against a release that was itself compromised, nor against someone who can answer in GitHub's place. HTTPS alone keeps a file from being swapped on the way.
 
-rztray refuses to install, and says to download from the [Releases page](https://github.com/Couiz/rztray/releases) instead, when it does not run as `rztray.exe` from a folder it can tell, when that folder or the exe is reached through a link or junction, or when update checks are off. Installed with winget (its folder is under `\WinGet\`), it says to use `winget upgrade rztray`. A folder it cannot write to is reported when the install fails.
+rztray refuses to install, and says to download from the [Releases page](https://github.com/Couiz/rztray/releases) instead, when it does not run as `rztray.exe` from a folder it can tell, when that folder or the exe is reached through a link or junction, or when update checks are off. Where it runs from is checked when you click **Install** and again just before the files are replaced. Installed with winget (its folder is under `\WinGet\`), it says to use `winget upgrade rztray`. A folder it cannot write to is reported when the install fails.
 
 ## Removing rztray
 
@@ -37,7 +37,9 @@ rztray has no installer. To remove what it left on the PC, click **Remove rztray
 
 - the autostart value `rztray` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`,
 - its settings, `HKEY_CURRENT_USER\Software\rztray`,
-- `crash.log`, `crash-demo.log` and the battery histories (`battery-*.rzb`) in `%LOCALAPPDATA%\rztray`, then that folder if nothing else is in it (anything else is left, and the last message lists it).
+- `crash.log`, `crash-demo.log` and the battery histories (`battery-*.rzb`, and a `battery-*.tmp` that an interrupted save of one may have left) in `%LOCALAPPDATA%\rztray`, then that folder if nothing else is in it (anything else is left, and the last message lists it).
+
+It does not look for files you saved yourself. **Save diagnostics** writes through a temporary file `rztray-<number>-<number>.tmp` beside the file you chose and renames it when it is complete; one can stay behind only if rztray was stopped in the middle of a save, and is yours to delete.
 
 Then it quits and says where its program files are. A program cannot delete itself: delete that folder, or run `winget uninstall rztray` if you installed it with winget. Settings stored in your devices stay in the devices.
 
@@ -49,4 +51,4 @@ While it runs, Synapse puts the keyboard in a driver mode in which it draws the 
 
 ## If rztray crashes
 
-If rztray crashes, it first appends a line (time, version, where and why) to `%LOCALAPPDATA%\rztray\crash.log`, which keeps the last 64 KB. Include it in a bug report.
+If rztray crashes, it first appends a line (time, version, where and why) to `%LOCALAPPDATA%\rztray\crash.log`, which keeps the last 64 KB. Include it in a bug report, after reading it: a line can name the folder rztray is installed in, and with it your Windows user name.

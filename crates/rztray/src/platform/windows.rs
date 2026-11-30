@@ -127,6 +127,36 @@ pub fn autostart_enabled() -> bool {
     .is_some()
 }
 
+/// At startup: an autostart value that names an exe that is gone is
+/// written again for the running one ([`super::autostart_is_stale`]).
+/// The value is otherwise only written when "Start with Windows" is
+/// switched, so after rztray's folder was moved it kept the old path.
+/// Nothing is shown; a write that fails leaves the value as it was.
+pub fn refresh_autostart() {
+    // The demo never touches the Run key.
+    #[cfg(feature = "demo")]
+    if crate::demo::running() {
+        return;
+    }
+    if super::may_save().is_err() {
+        return;
+    }
+    let Some(value) = reg_string::<2048>(Root::CurrentUser, RUN_KEY, RUN_VALUE) else {
+        return;
+    };
+    let exe = exe_path();
+    let exists = |p: &str| !matches!(std::path::Path::new(p).try_exists(), Ok(false));
+    if super::autostart_is_stale(&value, &exe, exists) {
+        let _ = registry::set_string(
+            Root::CurrentUser,
+            RUN_KEY,
+            RUN_VALUE,
+            &format!("\"{exe}\""),
+            false,
+        );
+    }
+}
+
 pub fn set_autostart(enable: bool) -> Result<(), String> {
     super::may_save()?;
     // The demo never touches the Run key.

@@ -12,8 +12,10 @@
 //! `.old` files stay until [`clean`] removes them, at the next start, once
 //! nothing runs from them.
 
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+use super::sha256::{Digest, Sha256};
 
 /// The installed exes an update replaces, by their exact names: rztray
 /// itself and, when installed beside it, `rzctl.exe`.
@@ -35,6 +37,8 @@ pub enum Kind {
 /// The file operations a swap and a clean-up use.
 pub trait Fs {
     fn kind(&self, p: &Path) -> Kind;
+    /// The SHA-256 of the file's content as it is on disk now.
+    fn sha256(&self, p: &Path) -> io::Result<Digest>;
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove_file(&mut self, p: &Path) -> io::Result<()>;
 }
@@ -49,6 +53,18 @@ impl Fs for RealFs {
             Ok(_) => Kind::Other,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Kind::Missing,
             Err(_) => Kind::Unknown,
+        }
+    }
+    fn sha256(&self, p: &Path) -> io::Result<Digest> {
+        let mut file = std::fs::File::open(p)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                return Ok(hash.finish());
+            }
+            hash.update(&buf[..n]);
         }
     }
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
@@ -93,6 +109,10 @@ pub enum Refusal {
     NoNew(String),
     /// Its `.old` is there but not a regular file.
     OldInTheWay(String),
+    /// Installing here was allowed when it began and is refused now, asked
+    /// again just before the renames (`installer::swap_unless`): the
+    /// folder or the exe is reached through a link or junction by now.
+    Moved,
 }
 
 /// How a swap ended, with every step it took.
@@ -276,6 +296,9 @@ pub mod faulty {
     impl Fs for Faulty {
         fn kind(&self, p: &Path) -> Kind {
             RealFs.kind(p)
+        }
+        fn sha256(&self, p: &Path) -> io::Result<Digest> {
+            RealFs.sha256(p)
         }
         fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
             let op = Op::Rename(name(from), name(to));

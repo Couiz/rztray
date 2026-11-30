@@ -197,6 +197,8 @@ pub fn run() {
         // The only rztray now: what an update left beside it can go.
         #[cfg(not(feature = "demo"))]
         update::installing::clean_leftovers();
+        // "Start with Windows" follows rztray when its folder was moved.
+        platform::refresh_autostart();
         ui::apply_language(ui::language_choice());
         let instance = win::module();
         win::register::<TrayProc>(&class, instance, 0, None);
