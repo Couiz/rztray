@@ -27,6 +27,10 @@ if [[ $* == *POST* ]]; then echo 'unexpected POST' >&2; exit 99; fi
 if [ "${STUB_REMOTE:-1}" = 0 ]; then exit 1; fi
 echo 0123456789012345678901234567890123456789
 EOF
+cat > "$tmp/bin/hostname" <<'EOF'
+#!/usr/bin/env bash
+echo stub-host-name
+EOF
 cp "$tmp/bin/cargo" "$tmp/bin/cargo-deny"
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH" CARGO_TARGET_DIR="$tmp/target" TMPDIR="$tmp"
@@ -72,4 +76,6 @@ unset STUB_DIRTY
 export STUB_REMOTE=0
 check 2 'HEAD is not accessible' --status
 unset STUB_REMOTE
-check 0 'gh api --method POST repos/example/project/statuses/0123456789012345678901234567890123456789 -f context=ci/local -f state=success' --status-dry-run
+check 0 'gh api --method POST repos/example/project/statuses/0123456789012345678901234567890123456789 -f context=ci/local -f state=success -f description=[0-9]+/[0-9]+\\ steps\\ passed\\ in\\ [0-9]+m[0-9]+s $' --status-dry-run
+# The status is public: it must not name the machine that ran the checks.
+if grep -q stub-host-name "$tmp/output"; then echo 'FAIL: host name in the status request'; exit 1; fi
