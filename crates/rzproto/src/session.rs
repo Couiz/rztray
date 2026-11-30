@@ -474,6 +474,10 @@ impl Session {
     /// The 90-byte report channel, for raw commands (`rzctl raw`). Raw
     /// commands bypass the write-after-read rule but not read-only mode.
     /// Fails on the other families' sessions.
+    ///
+    /// Public for `rzctl raw` (and `tests/live_timing.rs`, which only
+    /// reads). Nothing else may send through it: settings are written by
+    /// the capability modules, which keep the rule.
     pub fn p25(&mut self) -> Result<P25Port<'_>> {
         if self.p25.is_none() {
             return Err(not_p25(self.info));
@@ -489,6 +493,13 @@ impl Session {
 
     /// Raw report access to the channel collection, for the families
     /// other than the 90-byte report (and raw feature reports on any channel).
+    ///
+    /// A [`Port`] keeps read-only mode but not the write-after-read rule,
+    /// which is the capability code's. It is public only because
+    /// `tests/live_timing.rs` times a device's answers through
+    /// [`Port::send`] and [`Port::get_feature`], with reads; the rest of a
+    /// port is rzproto's own, and neither rzctl nor rztray sends through
+    /// one.
     pub fn port(&mut self) -> Port<'_> {
         Port {
             io: self.io.as_mut(),
@@ -498,8 +509,9 @@ impl Session {
     }
 
     /// Raw report access to the entry's auxiliary collection (ARGB
-    /// frames, laptop lighting frames, second endpoints).
-    pub fn aux(&mut self) -> Result<Port<'_>> {
+    /// frames, laptop lighting frames, second endpoints). rzproto's own:
+    /// a port does not keep the write-after-read rule.
+    pub(crate) fn aux(&mut self) -> Result<Port<'_>> {
         let io = match &mut self.aux {
             Aux::Open { io, .. } => io.as_mut(),
             Aux::Missing(why) => return Err(Error::Unsupported(why.clone())),
@@ -954,7 +966,9 @@ fn open_aux(
     }
 }
 
-/// Raw 90-byte report access to a session.
+/// Raw 90-byte report access to a session: a request goes out as given,
+/// without the write-after-read rule (read-only mode still holds). Public
+/// for `rzctl raw`; see [`Session::p25`].
 pub struct P25Port<'a> {
     s: &'a mut Session,
 }
@@ -964,12 +978,6 @@ impl P25Port<'_> {
     /// status.
     pub fn exchange(&mut self, cmd: Command, args: &[u8]) -> Result<Report> {
         self.s.exchange(cmd, args)
-    }
-
-    /// Sends a request and returns the response data, failing on any
-    /// status but OK.
-    pub fn command(&mut self, cmd: Command, args: &[u8]) -> Result<Vec<u8>> {
-        self.s.command(cmd, args)
     }
 
     /// The engine: frame, transaction ids and timing.
@@ -1104,6 +1112,8 @@ impl Port<'_> {
     /// shorter ones are padded with zeros to it: feature reports here
     /// (the trace shows the padded report), output reports by the
     /// collection.
+    ///
+    /// Public for `tests/live_timing.rs` ([`Session::port`]).
     pub fn send(&mut self, how: SendAs, bytes: &[u8], read: bool) -> Result<()> {
         check(self.read_only, read, bytes)?;
         send(self.io, self.log.as_deref_mut(), how, bytes)
@@ -1118,18 +1128,18 @@ impl Port<'_> {
 
     /// Asks for the input report `id`, `len` bytes with the id
     /// (`HidD_GetInputReport`), padded like [`get_feature`](Self::get_feature).
-    pub fn get_input(&mut self, id: u8, len: usize) -> Result<Vec<u8>> {
+    pub(crate) fn get_input(&mut self, id: u8, len: usize) -> Result<Vec<u8>> {
         get(self.io, self.log.as_deref_mut(), Via::Control, id, len)
     }
 
     /// The next input report, waiting up to `timeout`; `None` when none
     /// came.
-    pub fn read_input(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn read_input(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
         read_input(self.io, self.log.as_deref_mut(), timeout)
     }
 
     /// Drops the input reports queued so far.
-    pub fn flush(&mut self) -> Result<()> {
+    pub(crate) fn flush(&mut self) -> Result<()> {
         Ok(reports(self.io)?.flush()?)
     }
 
@@ -1139,7 +1149,7 @@ impl Port<'_> {
     /// (an echoed opcode or transaction id, a report id, not "busy");
     /// its errors end the request. No answer in time is an
     /// [`io::ErrorKind::TimedOut`] error.
-    pub fn request(
+    pub(crate) fn request(
         &mut self,
         req: &Request<'_>,
         mut matcher: impl FnMut(&[u8]) -> Result<Verdict>,

@@ -209,7 +209,7 @@ pub fn short(r: &[u8]) -> Error {
 /// Sends a read and returns the input report that answers it, report id
 /// first. Reports that come in between (button events, volume) are
 /// skipped.
-pub fn read(port: &mut Port<'_>, f: &[u8; OUT_LEN], reply: Reply) -> Result<Vec<u8>> {
+pub(crate) fn read(port: &mut Port<'_>, f: &[u8; OUT_LEN], reply: Reply) -> Result<Vec<u8>> {
     let req = Request {
         bytes: f,
         send: SendAs::Output,
@@ -228,7 +228,7 @@ pub fn read(port: &mut Port<'_>, f: &[u8; OUT_LEN], reply: Reply) -> Result<Vec<
 
 /// Sends a write that is not answered, as Synapse sends every setting but
 /// haptics.
-pub fn write(port: &mut Port<'_>, f: &[u8; OUT_LEN]) -> Result<()> {
+pub(crate) fn write(port: &mut Port<'_>, f: &[u8; OUT_LEN]) -> Result<()> {
     let req = Request {
         bytes: f,
         send: SendAs::Output,
@@ -240,7 +240,12 @@ pub fn write(port: &mut Port<'_>, f: &[u8; OUT_LEN]) -> Result<()> {
 }
 
 /// Reads `len` bytes of memory at `addr`.
-pub fn read_memory(port: &mut Port<'_>, mem: Memory, addr: u16, len: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_memory(
+    port: &mut Port<'_>,
+    mem: Memory,
+    addr: u16,
+    len: usize,
+) -> Result<Vec<u8>> {
     let r = read(
         port,
         &read_frame(mem, addr, len)?,

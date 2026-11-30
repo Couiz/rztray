@@ -259,7 +259,7 @@ pub struct Options {
 
 /// Sends a request and waits for its answer, whatever its status but
 /// busy. Fails on sessions that do not talk the 64-byte class/id reports.
-pub fn exchange(s: &mut Session, cmd: Command, args: &[u8], opt: Options) -> Result<Packet> {
+pub(crate) fn exchange(s: &mut Session, cmd: Command, args: &[u8], opt: Options) -> Result<Packet> {
     let Some(ch) = Channel::of(s.info()) else {
         return Err(Error::Unsupported(format!(
             "{} does not talk the 64-byte class/id reports",
@@ -318,12 +318,12 @@ pub fn exchange(s: &mut Session, cmd: Command, args: &[u8], opt: Options) -> Res
 
 /// Sends a request and returns the answer's data, failing on any status
 /// but OK or when the data is shorter than `len`.
-pub fn query(s: &mut Session, cmd: Command, args: &[u8], len: usize) -> Result<Vec<u8>> {
+pub(crate) fn query(s: &mut Session, cmd: Command, args: &[u8], len: usize) -> Result<Vec<u8>> {
     query_with(s, cmd, args, len, Options::default())
 }
 
 /// [`query`] with [`Options`].
-pub fn query_with(
+pub(crate) fn query_with(
     s: &mut Session,
     cmd: Command,
     args: &[u8],
@@ -345,12 +345,12 @@ pub fn query_with(
 }
 
 /// Sends a write, failing on any status but OK.
-pub fn command(s: &mut Session, cmd: Command, args: &[u8]) -> Result<()> {
+pub(crate) fn command(s: &mut Session, cmd: Command, args: &[u8]) -> Result<()> {
     command_with(s, cmd, args, Options::default())
 }
 
 /// [`command`] with [`Options`].
-pub fn command_with(s: &mut Session, cmd: Command, args: &[u8], opt: Options) -> Result<()> {
+pub(crate) fn command_with(s: &mut Session, cmd: Command, args: &[u8], opt: Options) -> Result<()> {
     query_with(s, cmd, args, 0, opt).map(drop)
 }
 

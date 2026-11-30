@@ -68,6 +68,16 @@ impl<T: Transport> FeatureIo for Legacy<T> {
     }
 }
 
+/// The Viper V4 Pro over a [`Transport`]: the calls the mouse was verified
+/// with, each one encoded by a capability module.
+///
+/// A `Device` talks to whatever its transport reaches as the verified
+/// entry, so the write-after-read rule never applies to it, and
+/// [`Device::exchange`] and [`Device::command`] send a request as given.
+/// rztray and rzctl do not use it: they open the connected product's own
+/// entry with [`Session::open`]. It is public for
+/// `tests/golden_frames.rs` and rzctl's tests, which check the frames the
+/// two verified products are sent, byte for byte.
 pub struct Device<T: Transport> {
     session: Session,
     _transport: PhantomData<T>,
@@ -82,7 +92,7 @@ impl<T: Transport + 'static> Device<T> {
     /// A device that wants another transaction id than the mouse's `0x1f`
     /// (the BlackWidow V3 Pro uses `0x1f` on the cable but `0x9f` through
     /// its dongle).
-    pub fn with_transaction_id(transport: T, transaction_id: u8) -> Self {
+    pub(crate) fn with_transaction_id(transport: T, transaction_id: u8) -> Self {
         let timing = Timing::for_link(transport.link());
         Self::with_p25(transport, P25::fixed(transaction_id, timing))
     }
@@ -90,7 +100,7 @@ impl<T: Transport + 'static> Device<T> {
     /// A device on a 90-byte report channel from the catalog. Frames other
     /// than the standard one need a transport with
     /// [`Transport::feature_io`].
-    pub fn with_p25(transport: T, p25: P25) -> Self {
+    pub(crate) fn with_p25(transport: T, p25: P25) -> Self {
         let info = verified_entry(Category::Mouse, transport.link());
         Self::with_entry(transport, info, p25)
     }
@@ -118,16 +128,19 @@ impl<T: Transport> Device<T> {
     }
 
     /// The session underneath, for the capability modules.
-    pub fn session(&mut self) -> &mut Session {
+    pub(crate) fn session(&mut self) -> &mut Session {
         &mut self.session
     }
 
     /// Sends a request and waits for the matching response, whatever its status.
+    /// A raw command, outside the write-after-read rule: public for the
+    /// frame tests only (see [`Device`]).
     pub fn exchange(&mut self, cmd: Command, args: &[u8]) -> Result<Report> {
         self.session.exchange(cmd, args)
     }
 
     /// Sends a request and returns the response data, failing on any status but OK.
+    /// A raw command, like [`Device::exchange`].
     pub fn command(&mut self, cmd: Command, args: &[u8]) -> Result<Vec<u8>> {
         self.session.command(cmd, args)
     }

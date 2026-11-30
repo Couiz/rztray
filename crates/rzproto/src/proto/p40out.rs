@@ -367,7 +367,7 @@ fn keep_gap() {
 /// other than OK, the command is written again. No answer is an
 /// [`io::ErrorKind::TimedOut`] error, a status other than OK after the
 /// last write an [`io::ErrorKind::Other`] one.
-pub fn exchange(
+pub(crate) fn exchange(
     s: &mut Session,
     mode: Mode,
     head: &[u8],

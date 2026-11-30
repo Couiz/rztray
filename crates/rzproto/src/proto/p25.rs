@@ -427,7 +427,7 @@ impl P25 {
 
     /// Sends a request and waits for the matching response, whatever its
     /// status.
-    pub fn exchange<F: FeatureIo + ?Sized>(
+    pub(crate) fn exchange<F: FeatureIo + ?Sized>(
         &mut self,
         io: &mut F,
         cmd: Command,
