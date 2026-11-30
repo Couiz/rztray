@@ -12,6 +12,9 @@ GitHub are the section of the released version.
 - Installing an update with one click: **Install** beside "Release notes"
   downloads the release from github.com, checks it against its
   `SHA256SUMS`, replaces rztray's program files and starts rztray again.
+  The download follows GitHub's redirect only to GitHub's own file hosts,
+  and each file is checked again on disk just before it replaces the old
+  one.
 - `rzctl --version` (or `-V`) prints rzctl's version.
 - A battery chart: a **Battery** card on Power & device shows the level over
   the last 24 hours, 7 days or 30 days, the last charge (when, from and to
@@ -84,6 +87,9 @@ GitHub are the section of the released version.
   kind, so wireless selection or fallback cannot write to another unit.
 - `rzctl stages` rejects lists above the device's stage limit before sending
   requests, including 256 or 512 values that previously caused a panic.
+- "Start with Windows" follows rztray when its folder is moved: an entry
+  that names an exe that is no longer there is corrected the next time
+  rztray starts.
 
 ## [0.1.0] - 2026-11-11
 
