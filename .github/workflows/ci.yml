@@ -45,7 +45,11 @@ jobs:
     # does release.yml's dry run on a pull request: the exes built here are
     # the ones published, so they are built on GitHub's runner, a machine
     # nothing ran on before.
-    runs-on: ${{ fromJSON((github.workflow == 'CI' && vars.CI_RUNNER) || '"ubuntu-24.04"') }}
+    # Ubuntu 26.04, not older: its MinGW-w64 linker (binutils 2.45 or later)
+    # is the first that writes the exes' load configuration, which makes
+    # Windows take their imported DLLs from System32 only
+    # (crates/rzsys/src/os/image.rs). "Check the built exes" fails without.
+    runs-on: ${{ fromJSON((github.workflow == 'CI' && vars.CI_RUNNER) || '"ubuntu-26.04"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain
@@ -125,6 +129,11 @@ jobs:
           path: |
             ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-gnu/release/rzctl.exe
             ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-gnu/release/rztray.exe
+      # What a release checks of its exes before it packages them: their
+      # version resource, and the load configuration an older linker leaves
+      # out without a word. Here on every run, not only on a release's.
+      - name: Check the built exes
+        run: bash tools/release.sh package "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release" "$RUNNER_TEMP/package-check"
       # The demo build (tools/build.sh --demo): its own target dir, so it
       # never replaces the release exes uploaded above. Not uploaded.
       - name: Demo (clippy, test, build)

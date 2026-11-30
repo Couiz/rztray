@@ -18,6 +18,8 @@ cargo win                  # → target/x86_64-pc-windows-gnu/release/{rzctl,rzt
 cargo test
 ```
 
+The exes carry a PE load configuration that makes Windows take the DLLs they import from System32 only, never from the folder they are run from (see [SECURITY.md](../SECURITY.md)). The linker writes it only since binutils 2.45 (Ubuntu 26.04 has it; CI builds there). An older one links exes that work but lack it, without a warning: `bash tools/release.sh package <folder of the exes> <new folder>` tells, and CI and a release refuse such exes.
+
 `rust-toolchain.toml` in the repository names the Rust release every build uses, with rustfmt, clippy and the Windows target; `rustup toolchain install`, run in the checkout, downloads it.
 
 WinLibs links its own `default-manifest.o` into every exe, which clashes with rztray's manifest; hence the rename (redo it after updating WinLibs).

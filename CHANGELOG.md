@@ -37,6 +37,9 @@ GitHub are the section of the released version.
 
 ### Changed
 
+- `rztray.exe` and `rzctl.exe` take the Windows libraries they import from
+  System32 only: a file such as `hid.dll` lying beside the exe (in
+  Downloads, for one) is no longer loaded in place of the system's.
 - The settings window reads a device when it is first shown: opening the
   window reads the device it opens on, not every connected one, and the
   tray reads only its battery right after the window read it, not its

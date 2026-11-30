@@ -2,6 +2,7 @@
 
 mod dialogs;
 pub mod http;
+mod image;
 pub mod registry;
 
 use crate::wide;
