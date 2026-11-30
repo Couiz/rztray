@@ -121,6 +121,8 @@ pub(crate) fn name_block_88(s: &mut Session, id: u8, len: usize) -> Result<Vec<u
 
 /// The name in a name block: `None` when the slot has none (its GUID is
 /// blank, all 00 or all ff, as Synapse checks) or it is not UTF-8.
+/// Control characters are left out: the name goes to a console and a
+/// window as it is, and one could start a terminal escape sequence.
 pub(crate) fn decode_name(block: &[u8]) -> Option<String> {
     let guid = block.get(..NAME_AT)?;
     if guid.iter().all(|&b| b == 0) || guid.iter().all(|&b| b == 0xff) {
@@ -128,7 +130,8 @@ pub(crate) fn decode_name(block: &[u8]) -> Option<String> {
     }
     let raw = &block[NAME_AT..block.len().min(NAME_AT + NAME_LEN)];
     let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
-    String::from_utf8(raw.to_vec()).ok()
+    let name = std::str::from_utf8(raw).ok()?;
+    Some(name.chars().filter(|c| !c.is_control()).collect())
 }
 
 // ---- the session API ------------------------------------------------------------
@@ -407,6 +410,11 @@ mod tests {
         block[16..21].copy_from_slice(b"Work\0");
         block[21..25].copy_from_slice(b"junk");
         assert_eq!(decode_name(&block).as_deref(), Some("Work"));
+        // Control characters (C0, DEL and C1) are dropped; other
+        // characters outside ASCII stay.
+        let odd = "\x1b[2JGry\u{9b}\t \u{7f}é\0";
+        block[16..16 + odd.len()].copy_from_slice(odd.as_bytes());
+        assert_eq!(decode_name(&block).as_deref(), Some("[2JGry é"));
         // A name that fills its 100 bytes has no NUL.
         block[16..116].fill(b'a');
         assert_eq!(decode_name(&block).unwrap().len(), 100);
