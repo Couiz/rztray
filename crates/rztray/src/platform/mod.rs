@@ -91,9 +91,56 @@ fn may_save() -> Result<(), String> {
     SAVING.check()
 }
 
+/// Whether the autostart value should be written again for `exe`, the
+/// running exe's path: `value` has the form rztray writes (`"<path>"`),
+/// names another path, and no file is there any more (`exists`). rztray
+/// was moved since "Start with Windows" was turned on, and Windows would
+/// start nothing, or whatever is put where it was. A value in another
+/// form, or one that names a file still there (another copy of rztray),
+/// is left as it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn autostart_is_stale(value: &str, exe: &str, exists: impl Fn(&str) -> bool) -> bool {
+    let named = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .filter(|p| !p.is_empty() && !p.contains('"'));
+    named.is_some_and(|p| !p.eq_ignore_ascii_case(exe) && !exists(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autostart_is_rewritten_only_when_its_exe_is_gone() {
+        let exe = r"C:\Apps\rztray\rztray.exe";
+        let gone = |_: &str| false;
+        let there = |_: &str| true;
+        // Moved: the old path holds nothing.
+        assert!(autostart_is_stale(r#""C:\Old\rztray.exe""#, exe, gone));
+        // Another copy that is still there keeps the entry.
+        assert!(!autostart_is_stale(r#""C:\Old\rztray.exe""#, exe, there));
+        // Already this exe, whatever the case; never asked of the disk.
+        let unasked = |_: &str| -> bool { panic!("asked") };
+        assert!(!autostart_is_stale(&format!("\"{exe}\""), exe, unasked));
+        assert!(!autostart_is_stale(
+            r#""c:\apps\RZTRAY\rztray.EXE""#,
+            exe,
+            unasked
+        ));
+        // Not the form rztray writes: someone else's, left alone.
+        for other in [
+            "",
+            "\"",
+            "\"\"",
+            r"C:\Old\rztray.exe",
+            r#""C:\Old\rztray.exe" --flag"#,
+            r#""C:\Old\rztray.exe" "x""#,
+            r"%LOCALAPPDATA%\Programs\rztray\rztray.exe",
+        ] {
+            assert!(!autostart_is_stale(other, exe, gone), "{other:?}");
+        }
+    }
 
     #[test]
     fn a_stopped_gate_refuses_every_save_after() {
