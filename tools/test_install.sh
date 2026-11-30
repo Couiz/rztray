@@ -10,6 +10,7 @@
 # RZ_TEST_POWERSHELL=0 skips that part; RZ_TEST_POWERSHELL=require (CI)
 # fails without either.
 set -euo pipefail
+unset CDPATH
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(mktemp -d)"

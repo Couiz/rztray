@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Hermetic cache lifecycle checks: no cargo, network, or real home access.
 set -euo pipefail
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -13,6 +14,14 @@ env -u CARGO_TARGET_DIR bash "$tmp/entry/tools/build.sh" --help > "$tmp/help"
 grep -q 'Never installed' "$tmp/help"
 env -u CARGO_TARGET_DIR bash "$tmp/entry/tools/ci.sh" --list > "$tmp/list"
 [ -z "$(find "$HOME/.cache" -mindepth 1 -print -quit)" ]
+# An exported CDPATH must not send build.sh's cd into another folder.
+mkdir -p "$tmp/decoy/tools" "$tmp/bin"
+printf '#!/usr/bin/env bash\necho "cargo $* in $PWD"\n' > "$tmp/bin/cargo"
+printf '#!/usr/bin/env bash\necho "$2"\n' > "$tmp/bin/wslpath"
+chmod +x "$tmp/bin/cargo" "$tmp/bin/wslpath"
+(cd "$tmp/entry" && CDPATH="$tmp/decoy" CARGO_TARGET_DIR="$tmp/cdpath-target" PATH="$tmp/bin:$PATH" bash tools/build.sh) > "$tmp/cdpath"
+grep -Fxq "cargo win in $tmp/entry" "$tmp/cdpath"
+if grep -Fq "$tmp/decoy" "$tmp/cdpath"; then exit 1; fi
 cd "$tmp/checkout"
 unset CARGO_TARGET_DIR
 . "$here/target-dir.sh"

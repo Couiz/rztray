@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # List or remove finished worktrees using the checkout's native Git.
 set -euo pipefail
+# An exported CDPATH would send the relative cd elsewhere, and make it print.
+unset CDPATH
 cd "$(dirname "$0")/.."
 . tools/git.sh
 root=$(pwd -P)

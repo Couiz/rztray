@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Throwaway native Git repository, bare origin, and fake home only.
 set -euo pipefail
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -63,6 +64,11 @@ done
 grep -Fq 'clean space: removable (clean, pushed, unlocked)' "$tmp/list"
 grep -q 'fetch --prune origin' "$HOME/fetches"
 grep -Fq 'untracked: kept: uncommitted changes' "$tmp/list"
+# An exported CDPATH must not send the script's cd into another folder.
+mkdir -p "$tmp/decoy/tools"
+(cd "$tmp/current" && CDPATH="$tmp/decoy" bash tools/worktrees.sh --no-fetch) > "$tmp/cdpath"
+grep -Fq 'current: kept: current checkout' "$tmp/cdpath"
+if grep -Fq "$tmp/decoy" "$tmp/cdpath"; then exit 1; fi
 # Squash merges delete the branch, but GitHub retains the original PR head.
 git worktree add -q -b squash "$tmp/squash"
 git -C "$tmp/squash" commit -qm pr --allow-empty

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Local CI, from the checkout root: wsl -- bash tools/ci.sh [options]
 set -euo pipefail
+# An exported CDPATH would send the relative cd elsewhere, and make it print.
+unset CDPATH
 cd "$(dirname "$0")/.."
 . tools/git.sh
 die() { echo "ci: $*" >&2; exit 2; }

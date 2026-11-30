@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the runner with stand-in commands, without builds or network access.
 set -euo pipefail
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -42,6 +43,10 @@ check 2 'unknown option' --bogus
 check 2 'unknown step' --only missing
 check 2 'empty step' --skip fmt,
 check 0 '^demo-test$' --list
+# An exported CDPATH must not send the script's cd into another folder.
+mkdir -p "$tmp/decoy/tools"
+[ "$(cd "$tmp" && CDPATH="$tmp/decoy" bash tools/ci.sh --list)" = "$(bash "$tmp/tools/ci.sh" --list)" ]
+echo 'ok   ci: relative path with CDPATH set'
 mkdir -p "$tmp/target-demo/ci.keep" "$tmp/target-demo/ci.123456789" "$tmp/target-demo/other"
 echo sentinel > "$tmp/target-demo/ci.filetest"
 touch -d '30 days ago' "$tmp/target-demo/ci.filetest"
