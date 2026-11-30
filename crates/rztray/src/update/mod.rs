@@ -868,14 +868,20 @@ mod win {
                 .as_ref()
         }
 
-        /// The running exe's folder, unless installing is refused.
-        fn folder() -> Result<&'static PathBuf, Refusal> {
+        /// Why installing is refused now, if it is ([`installer::refusal`]),
+        /// with the running exe's path resolved at this moment.
+        fn refused(on: bool, busy: bool) -> Option<Refusal> {
             let exe = exe_text();
             let canonical = exe
                 .and_then(|e| std::fs::canonicalize(e).ok())
                 .and_then(|p| p.to_str().map(str::to_string));
+            installer::refusal(exe, canonical.as_deref(), on, busy)
+        }
+
+        /// The running exe's folder, unless installing is refused.
+        fn folder() -> Result<&'static PathBuf, Refusal> {
             let busy = WORKER.alive();
-            if let Some(r) = installer::refusal(exe, canonical.as_deref(), is_on(), busy) {
+            if let Some(r) = refused(is_on(), busy) {
                 return Err(r);
             }
             exe_folder().ok_or(Refusal::NoFolder)
@@ -932,12 +938,21 @@ mod win {
                 .spawn(move || {
                     let _alive = alive;
                     // Only the renames hold the guard, not the downloads.
+                    // Under it, the click's question is asked again: where
+                    // the exe is (its name, winget, a link or junction on
+                    // the way) may have changed while the files came down.
+                    // Not the setting, which this thread never reads, nor
+                    // the worker, which is this one.
                     let r = install::install_with(
                         &v,
                         dir,
                         &mut platform::Release::new(&v),
                         &mut swap::RealFs,
-                        |s| commits().commit(&v, &shown, s),
+                        |s| {
+                            commits().commit(&v, &shown, &mut || {
+                                installer::swap_unless(refused(true, false), s)
+                            })
+                        },
                     );
                     let outcome = install::outcome_of(&r, &shown);
                     OUTCOMES
@@ -986,9 +1001,15 @@ mod win {
         }
 
         /// At startup, once this is the only rztray: removes what an
-        /// update left beside the running exe ([`swap::clean`]). A few
-        /// lookups when there is nothing; shows nothing.
+        /// update left beside the running exe ([`swap::clean`]). Only
+        /// where an install could have left it: not when the exe has
+        /// another name, is winget's, or is reached through a link or
+        /// junction, where rztray installs nothing and so deletes
+        /// nothing. A few lookups when there is nothing; shows nothing.
         pub fn clean_leftovers() {
+            if refused(true, false).is_some() {
+                return;
+            }
             if let Some(dir) = exe_folder() {
                 swap::clean(&mut swap::RealFs, dir);
             }

@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-use super::swap::Swapped;
+use super::swap::{self, Swapped};
 use super::{Shown, Store, Version, Why, INSTALLED_VALUE};
 use crate::devices::Gate;
 
@@ -120,6 +120,17 @@ pub fn refusal(
         return Some(Refusal::Link);
     }
     busy.then_some(Refusal::Busy)
+}
+
+/// The swap, unless installing is refused by now: `refused` is
+/// [`refusal`] asked again once everything is downloaded, just before the
+/// renames. The click's answer is minutes old by then, and the folder may
+/// have become a link or junction since. Nothing is renamed then.
+pub fn swap_unless(refused: Option<Refusal>, swap: &mut dyn FnMut() -> Swapped) -> Swapped {
+    match refused {
+        Some(_) => Swapped::Refused(swap::Refusal::Moved),
+        None => swap(),
+    }
 }
 
 /// The swap (and its roll-back) in progress, process-wide. The install
@@ -528,6 +539,28 @@ mod tests {
                 "{exe:?} {canon:?}"
             );
         }
+    }
+
+    #[test]
+    fn nothing_is_swapped_once_installing_is_refused() {
+        let mut ran = 0;
+        let mut swap = || {
+            ran += 1;
+            Swapped::Done(vec![])
+        };
+        assert_eq!(swap_unless(None, &mut swap), Swapped::Done(vec![]));
+        for r in [Refusal::Link, Refusal::WinGet, Refusal::NotRztray] {
+            assert_eq!(
+                swap_unless(Some(r), &mut swap),
+                Swapped::Refused(swap::Refusal::Moved)
+            );
+        }
+        assert_eq!(ran, 1);
+        // What the worker asks again: the folder became a junction.
+        let exe = r"C:\Apps\rztray\rztray.exe";
+        let now = refusal(Some(exe), Some(r"\\?\D:\Elsewhere\rztray.exe"), true, false);
+        assert_eq!(now, Some(Refusal::Link));
+        assert_eq!(refusal(Some(exe), Some(exe), true, false), None);
     }
 
     #[test]

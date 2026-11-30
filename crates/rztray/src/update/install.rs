@@ -9,8 +9,10 @@
 //!    every exe to fetch ([`super::sums`]).
 //! 4. Each exe is fetched to `X.exe.new`, created new beside it, and its
 //!    digest compared with the sums'.
-//! 5. Only once every exe is down and right are they swapped in
-//!    ([`super::swap`]), all or nothing.
+//! 5. Once every exe is down and right, each `.new` is read back from
+//!    disk and its digest compared again: the first one waited, closed,
+//!    while the others came down.
+//! 6. Only then are they swapped in ([`super::swap`]), all or nothing.
 //!
 //! Every URL is built from [`REPO`], the parsed version and a fixed asset
 //! name ([`asset_path`]). Any failure before the swap, and a swap that was
@@ -210,7 +212,8 @@ pub enum Failure {
     Download(Asset, DownloadError),
     /// The sums were refused or lack the asset.
     Sums(Asset, SumsError),
-    /// The asset's digest is not the one in the sums.
+    /// The asset's digest is not the one in the sums: as downloaded, or
+    /// as its `.new` is on disk just before the swap.
     Mismatch(Asset),
     /// The swap was refused, rolled back or broken: see its steps.
     Swap(Swapped),
@@ -278,7 +281,8 @@ pub fn install_with(
             left: left.into_iter().map(|(_, p)| p).collect(),
         });
     }
-    let result = fetch_all(v, dir, &targets, fetcher).and_then(|()| {
+    let result = fetch_all(v, dir, &targets, fetcher).and_then(|wanted| {
+        still_right(fs, dir, &wanted)?;
         let names: Vec<&str> = targets.iter().map(|a| a.name()).collect();
         match commit(&mut || swap::swap(fs, dir, &names)) {
             Some(Swapped::Done(_)) => Ok(targets.clone()),
@@ -325,13 +329,28 @@ pub fn outcome_of(r: &Result<Vec<Asset>, Failed<Failure>>, folder: &str) -> Outc
     }
 }
 
-/// Steps 3 and 4: the sums, then each exe to `.new`, checked.
+/// Step 5: every `.new`, as it is on disk now, still has the digest the
+/// sums give. A download is hashed as it is written and its file closed;
+/// the renames come later, by name, after the other downloads. A `.new`
+/// that changed in between, or cannot be read, is not swapped in.
+fn still_right(fs: &impl Fs, dir: &Path, wanted: &[(Asset, Digest)]) -> Result<(), Failure> {
+    for (a, want) in wanted {
+        let on_disk = fs.sha256(&beside(dir, a.name(), ".new"));
+        if on_disk.ok().as_ref() != Some(want) {
+            return Err(Failure::Mismatch(*a));
+        }
+    }
+    Ok(())
+}
+
+/// Steps 3 and 4: the sums, then each exe to `.new`, checked. Returns the
+/// digest each exe must have.
 fn fetch_all(
     v: &Version,
     dir: &Path,
     targets: &[Asset],
     fetcher: &mut impl Downloader,
-) -> Result<(), Failure> {
+) -> Result<Vec<(Asset, Digest)>, Failure> {
     let sums = fetcher
         .bytes(&asset_path(v, Asset::Sums), Asset::Sums.max())
         .map_err(|e| Failure::Download(Asset::Sums, e))?;
@@ -340,7 +359,7 @@ fn fetch_all(
         let d = sums::digest_of(&sums, a.name()).map_err(|e| Failure::Sums(a, e))?;
         wanted.push((a, d));
     }
-    for (a, want) in wanted {
+    for &(a, want) in &wanted {
         let dest = beside(dir, a.name(), ".new");
         let got = fetcher
             .file(&asset_path(v, a), &dest, a.max())
@@ -349,7 +368,7 @@ fn fetch_all(
             return Err(Failure::Mismatch(a));
         }
     }
-    Ok(())
+    Ok(wanted)
 }
 
 #[cfg(test)]
@@ -646,6 +665,56 @@ mod tests {
         as_before(&d);
     }
 
+    /// A release whose `rztray.exe.new` is changed on disk (`Some`: what
+    /// is written over it; `None`: removed) while rzctl comes down.
+    struct Altering<'a>(Fake, &'a Path, Option<&'static str>);
+
+    impl Downloader for Altering<'_> {
+        fn bytes(&mut self, path: &str, max: u64) -> Result<Vec<u8>, DownloadError> {
+            self.0.bytes(path, max)
+        }
+
+        fn file(
+            &mut self,
+            path: &str,
+            dest: &Path,
+            max: u64,
+        ) -> Result<Downloaded, Failed<DownloadError>> {
+            let r = self.0.file(path, dest, max);
+            if path == super::asset_path(&v(), Asset::Rzctl) {
+                let first = self.1.join("rztray.exe.new");
+                match self.2 {
+                    Some(body) => std::fs::write(first, body).unwrap(),
+                    None => std::fs::remove_file(first).unwrap(),
+                }
+            }
+            r
+        }
+    }
+
+    #[test]
+    fn a_new_file_changed_before_the_swap_is_not_swapped_in() {
+        for change in [Some("tray 2, altered"), Some(""), None] {
+            let d = installed(true);
+            let release = Fake::release(&[(Asset::Rztray, "tray 2"), (Asset::Rzctl, "ctl 2")]);
+            let mut f = Altering(release, &d.0, change);
+            let r = install(&v(), &d.0, &mut f, &mut RealFs);
+            assert_eq!(
+                r,
+                Err(Failure::Mismatch(Asset::Rztray).into()),
+                "{change:?}"
+            );
+            assert_eq!(
+                outcome_of(&r, "F"),
+                Outcome::Failed {
+                    why: Why::Checksum,
+                    left: vec![]
+                }
+            );
+            as_before(&d);
+        }
+    }
+
     #[test]
     fn missing_assets_fail_before_any_swap() {
         for missing in [Asset::Sums, Asset::Rztray, Asset::Rzctl] {
@@ -878,6 +947,9 @@ mod tests {
         impl Fs for Raced {
             fn kind(&self, p: &Path) -> Kind {
                 swap::RealFs.kind(p)
+            }
+            fn sha256(&self, p: &Path) -> std::io::Result<Digest> {
+                swap::RealFs.sha256(p)
             }
             fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
                 swap::RealFs.rename(from, to)
