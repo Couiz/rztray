@@ -3,9 +3,10 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io;
-use std::mem::size_of;
-use std::ptr::{addr_of, addr_of_mut, null_mut};
-use std::sync::{Arc, Condvar, Mutex};
+use std::mem::{align_of, offset_of, size_of};
+use std::ptr::{addr_of, addr_of_mut, null_mut, without_provenance};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use windows_sys::core::HRESULT;
@@ -16,8 +17,9 @@ use windows_sys::Win32::Devices::Bluetooth::{
     ClientCharacteristicConfiguration, BLUETOOTH_GATT_FLAG_NONE,
     BLUETOOTH_GATT_FLAG_WRITE_WITHOUT_RESPONSE, BLUETOOTH_GATT_VALUE_CHANGED_EVENT,
     BLUETOOTH_GATT_VALUE_CHANGED_EVENT_REGISTRATION, BTH_LE_GATT_CHARACTERISTIC,
-    BTH_LE_GATT_CHARACTERISTIC_VALUE, BTH_LE_GATT_DESCRIPTOR, BTH_LE_GATT_DESCRIPTOR_VALUE,
-    BTH_LE_GATT_EVENT_TYPE, BTH_LE_GATT_SERVICE, BTH_LE_UUID,
+    BTH_LE_GATT_CHARACTERISTIC_VALUE, BTH_LE_GATT_DESCRIPTOR, BTH_LE_GATT_DESCRIPTOR_TYPE,
+    BTH_LE_GATT_DESCRIPTOR_VALUE, BTH_LE_GATT_EVENT_TYPE, BTH_LE_GATT_SERVICE, BTH_LE_UUID,
+    BTH_LE_UUID_0,
 };
 
 use super::Handle;
@@ -63,16 +65,113 @@ fn check(hr: HRESULT) -> io::Result<()> {
     Err(io::Error::other(format!("Bluetooth LE error {code:#010x}")))
 }
 
+// The attribute structures Windows fills, with their BOOLEAN flags as the
+// bytes they are. windows-sys 0.61 declares a BOOLEAN as a Rust `bool`, and a
+// `bool` that holds any byte but 0 or 1 is undefined behaviour; nothing
+// documents that the Bluetooth stack writes only those two into these flags.
+// So Windows writes into these types, a flag is read as `!= 0`, and a pointer
+// is cast to the windows-sys type only to hand it to Windows. The layouts are
+// the windows-sys ones field for field (a `bool` and a `u8` have the same
+// size and alignment), which the assertions below check.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RawUuid {
+    is_short: u8,
+    value: BTH_LE_UUID_0,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RawService {
+    uuid: RawUuid,
+    attribute_handle: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RawCharacteristic {
+    service_handle: u16,
+    uuid: RawUuid,
+    attribute_handle: u16,
+    value_handle: u16,
+    is_broadcastable: u8,
+    is_readable: u8,
+    is_writable: u8,
+    is_writable_without_response: u8,
+    is_signed_writable: u8,
+    is_notifiable: u8,
+    is_indicatable: u8,
+    has_extended_properties: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RawDescriptor {
+    service_handle: u16,
+    characteristic_handle: u16,
+    descriptor_type: BTH_LE_GATT_DESCRIPTOR_TYPE,
+    uuid: RawUuid,
+    attribute_handle: u16,
+}
+
+/// `BLUETOOTH_GATT_VALUE_CHANGED_EVENT_REGISTRATION` for one characteristic.
+#[repr(C)]
+struct RawRegistration {
+    count: u16,
+    characteristics: [RawCharacteristic; 1],
+}
+
+macro_rules! same_layout {
+    ($ours:ty, $theirs:ty { $($field:ident = $their_field:ident),* $(,)? }) => {
+        const _: () = {
+            assert!(size_of::<$ours>() == size_of::<$theirs>());
+            assert!(align_of::<$ours>() == align_of::<$theirs>());
+            $(assert!(offset_of!($ours, $field) == offset_of!($theirs, $their_field));)*
+        };
+    };
+}
+
+same_layout!(RawUuid, BTH_LE_UUID { is_short = IsShortUuid, value = Value });
+same_layout!(RawService, BTH_LE_GATT_SERVICE {
+    uuid = ServiceUuid,
+    attribute_handle = AttributeHandle,
+});
+same_layout!(RawCharacteristic, BTH_LE_GATT_CHARACTERISTIC {
+    service_handle = ServiceHandle,
+    uuid = CharacteristicUuid,
+    attribute_handle = AttributeHandle,
+    value_handle = CharacteristicValueHandle,
+    is_broadcastable = IsBroadcastable,
+    is_readable = IsReadable,
+    is_writable = IsWritable,
+    is_writable_without_response = IsWritableWithoutResponse,
+    is_signed_writable = IsSignedWritable,
+    is_notifiable = IsNotifiable,
+    is_indicatable = IsIndicatable,
+    has_extended_properties = HasExtendedProperties,
+});
+same_layout!(RawDescriptor, BTH_LE_GATT_DESCRIPTOR {
+    service_handle = ServiceHandle,
+    characteristic_handle = CharacteristicHandle,
+    descriptor_type = DescriptorType,
+    uuid = DescriptorUuid,
+    attribute_handle = AttributeHandle,
+});
+same_layout!(RawRegistration, BLUETOOTH_GATT_VALUE_CHANGED_EVENT_REGISTRATION {
+    count = NumCharacteristics,
+    characteristics = Characteristics,
+});
+
 // Only OS-returned attribute structs reach this decoder. Safe callers cannot
 // construct the opaque attribute types or hand us a windows-sys union.
-fn uuid(u: &BTH_LE_UUID) -> u128 {
-    if u.IsShortUuid {
+fn uuid(u: &RawUuid) -> u128 {
+    if u.is_short != 0 {
         // SAFETY: Windows initialized ShortUuid for this OS-returned short UUID.
-        let short = unsafe { u.Value.ShortUuid } as u128;
+        let short = unsafe { u.value.ShortUuid } as u128;
         0x0000_0000_0000_1000_8000_0080_5f9b_34fb | short << 96
     } else {
         // SAFETY: Windows initialized LongUuid for this OS-returned long UUID.
-        let g = unsafe { &u.Value.LongUuid };
+        let g = unsafe { &u.value.LongUuid };
         ((g.data1 as u128) << 96)
             | ((g.data2 as u128) << 80)
             | ((g.data3 as u128) << 64)
@@ -87,7 +186,7 @@ fn uuid(u: &BTH_LE_UUID) -> u128 {
 /// ```
 #[derive(Clone, Copy)]
 pub struct GattServiceInfo {
-    raw: BTH_LE_GATT_SERVICE,
+    raw: RawService,
     uuid: u128,
 }
 
@@ -105,7 +204,7 @@ impl GattServiceInfo {
 /// ```
 #[derive(Clone, Copy)]
 pub struct GattCharacteristic {
-    raw: BTH_LE_GATT_CHARACTERISTIC,
+    raw: RawCharacteristic,
     uuid: u128,
 }
 
@@ -114,7 +213,7 @@ impl GattCharacteristic {
         self.uuid
     }
     pub fn is_notifiable(&self) -> bool {
-        self.raw.IsNotifiable
+        self.raw.is_notifiable != 0
     }
 }
 
@@ -122,12 +221,12 @@ impl GattCharacteristic {
 ///
 /// ```compile_fail
 /// fn forge(desc: &mut rzsys::dev::GattDescriptor) {
-///     desc.raw.DescriptorUuid.IsShortUuid = false;
+///     desc.raw.uuid.is_short = 0;
 /// }
 /// ```
 #[derive(Clone, Copy)]
 pub struct GattDescriptor {
-    raw: BTH_LE_GATT_DESCRIPTOR,
+    raw: RawDescriptor,
     uuid: u128,
 }
 
@@ -136,7 +235,7 @@ impl GattDescriptor {
         self.uuid
     }
     pub fn is_client_configuration(&self) -> bool {
-        self.raw.DescriptorType == ClientCharacteristicConfiguration
+        self.raw.descriptor_type == ClientCharacteristicConfiguration
     }
 }
 
@@ -160,17 +259,24 @@ fn listed<T: Default + Clone>(
 
 impl GattFile {
     pub fn gatt_services(&mut self) -> io::Result<Vec<GattServiceInfo>> {
-        let raw: Vec<BTH_LE_GATT_SERVICE> = listed(|n, buf, got| {
+        let raw = listed(|n, buf: *mut RawService, got| {
             // SAFETY: The size query uses null; the fill uses a vector of n
-            // initialized writable entries, and `got` is writable.
+            // initialized writable entries, and `got` is writable. The
+            // entries have the layout of BTH_LE_GATT_SERVICE (`same_layout`).
             unsafe {
-                BluetoothGATTGetServices(self.handle.raw(), n, buf, got, BLUETOOTH_GATT_FLAG_NONE)
+                BluetoothGATTGetServices(
+                    self.handle.raw(),
+                    n,
+                    buf.cast(),
+                    got,
+                    BLUETOOTH_GATT_FLAG_NONE,
+                )
             }
         })?;
         Ok(raw
             .into_iter()
             .map(|raw| GattServiceInfo {
-                uuid: uuid(&raw.ServiceUuid),
+                uuid: uuid(&raw.uuid),
                 raw,
             })
             .collect())
@@ -180,14 +286,15 @@ impl GattFile {
         &mut self,
         svc: &GattServiceInfo,
     ) -> io::Result<Vec<GattCharacteristic>> {
-        let raw: Vec<BTH_LE_GATT_CHARACTERISTIC> = listed(|n, buf, got| {
-            // SAFETY: Service and outputs are live; `listed` allocates n entries.
+        let raw = listed(|n, buf: *mut RawCharacteristic, got| {
+            // SAFETY: Service and outputs are live; `listed` allocates n
+            // entries. Both have their windows-sys layouts (`same_layout`).
             unsafe {
                 BluetoothGATTGetCharacteristics(
                     self.handle.raw(),
-                    &svc.raw,
+                    addr_of!(svc.raw).cast(),
                     n,
-                    buf,
+                    buf.cast(),
                     got,
                     BLUETOOTH_GATT_FLAG_NONE,
                 )
@@ -196,21 +303,22 @@ impl GattFile {
         Ok(raw
             .into_iter()
             .map(|raw| GattCharacteristic {
-                uuid: uuid(&raw.CharacteristicUuid),
+                uuid: uuid(&raw.uuid),
                 raw,
             })
             .collect())
     }
 
     pub fn gatt_descriptors(&mut self, ch: &GattCharacteristic) -> io::Result<Vec<GattDescriptor>> {
-        let raw: Vec<BTH_LE_GATT_DESCRIPTOR> = listed(|n, buf, got| {
-            // SAFETY: Characteristic and outputs are live; `listed` allocates n entries.
+        let raw = listed(|n, buf: *mut RawDescriptor, got| {
+            // SAFETY: Characteristic and outputs are live; `listed` allocates
+            // n entries. Both have their windows-sys layouts (`same_layout`).
             unsafe {
                 BluetoothGATTGetDescriptors(
                     self.handle.raw(),
-                    &ch.raw,
+                    addr_of!(ch.raw).cast(),
                     n,
-                    buf,
+                    buf.cast(),
                     got,
                     BLUETOOTH_GATT_FLAG_NONE,
                 )
@@ -219,7 +327,7 @@ impl GattFile {
         Ok(raw
             .into_iter()
             .map(|raw| GattDescriptor {
-                uuid: uuid(&raw.DescriptorUuid),
+                uuid: uuid(&raw.uuid),
                 raw,
             })
             .collect())
@@ -233,13 +341,14 @@ impl GattFile {
             ));
         }
         let value = subscription_value(desc, notify);
-        // SAFETY: The descriptor came from Windows. The value is initialized
+        // SAFETY: The descriptor came from Windows and has the layout of
+        // BTH_LE_GATT_DESCRIPTOR (`same_layout`). The value is initialized
         // here with DataSize zero and the CCCD union variant, so the API cannot
         // read any variable-length data past this fixed-size allocation.
         check(unsafe {
             BluetoothGATTSetDescriptorValue(
                 self.handle.raw(),
-                &desc.raw,
+                addr_of!(desc.raw).cast(),
                 &value,
                 BLUETOOTH_GATT_FLAG_NONE,
             )
@@ -264,14 +373,21 @@ impl GattFile {
             );
         }
         // Without response when the characteristic takes it, as Synapse.
-        let flags = if ch.raw.IsWritableWithoutResponse {
+        let flags = if ch.raw.is_writable_without_response != 0 {
             BLUETOOTH_GATT_FLAG_WRITE_WITHOUT_RESPONSE
         } else {
             BLUETOOTH_GATT_FLAG_NONE
         };
-        // SAFETY: Characteristic and value allocation stay live through call.
+        // SAFETY: Characteristic and value allocation stay live through call;
+        // the characteristic has its windows-sys layout (`same_layout`).
         check(unsafe {
-            BluetoothGATTSetCharacteristicValue(self.handle.raw(), &ch.raw, value, 0, flags)
+            BluetoothGATTSetCharacteristicValue(
+                self.handle.raw(),
+                addr_of!(ch.raw).cast(),
+                value,
+                0,
+                flags,
+            )
         })
     }
 
@@ -286,31 +402,36 @@ impl GattFile {
                 "GATT notifications are already registered",
             ));
         }
-        let reg = BLUETOOTH_GATT_VALUE_CHANGED_EVENT_REGISTRATION {
-            NumCharacteristics: 1,
-            Characteristics: [ch.raw],
+        let reg = RawRegistration {
+            count: 1,
+            characteristics: [ch.raw],
         };
         let mut event: isize = 0;
-        let keepalive = inbox.0.clone();
-        // SAFETY: Registration data lives through the call. The event guard
-        // holds the callback context and stays inside this owner, so unregister
-        // runs before its service handle closes. As in the original code, this
-        // relies on successful unregister waiting for all callbacks to finish.
-        check(unsafe {
+        // Listed before Windows can call back, and taken off the list again
+        // by the guard, or here when nothing was registered.
+        let id = listen(&inbox.0);
+        // SAFETY: Registration data lives through the call and has the layout
+        // of BLUETOOTH_GATT_VALUE_CHANGED_EVENT_REGISTRATION (`same_layout`).
+        // The callback is a plain function and its context a number it never
+        // dereferences (`on_change`), so neither can dangle, whenever Windows
+        // calls. The event guard stays inside this owner, so unregister runs
+        // before its service handle closes.
+        let registered = check(unsafe {
             BluetoothGATTRegisterEvent(
                 self.handle.raw(),
                 CharacteristicValueChangedEvent,
                 addr_of!(reg).cast(),
                 Some(on_change),
-                Arc::as_ptr(&keepalive).cast(),
+                without_provenance(id),
                 &mut event,
                 BLUETOOTH_GATT_FLAG_NONE,
             )
-        })?;
-        self.event = Some(GattEvent {
-            raw: event,
-            keepalive: Some(keepalive),
         });
+        if let Err(e) = registered {
+            unlisten(id);
+            return Err(e);
+        }
+        self.event = Some(GattEvent { raw: event, id });
         Ok(())
     }
 }
@@ -318,7 +439,10 @@ impl GattFile {
 fn subscription_value(desc: &GattDescriptor, notify: bool) -> BTH_LE_GATT_DESCRIPTOR_VALUE {
     let mut value = BTH_LE_GATT_DESCRIPTOR_VALUE {
         DescriptorType: ClientCharacteristicConfiguration,
-        DescriptorUuid: desc.raw.DescriptorUuid,
+        DescriptorUuid: BTH_LE_UUID {
+            IsShortUuid: desc.raw.uuid.is_short != 0,
+            Value: desc.raw.uuid.value,
+        },
         ..Default::default()
     };
     // Writing a union field is safe; the descriptor type says which.
@@ -336,6 +460,16 @@ fn subscription_value(desc: &GattDescriptor, notify: bool) -> BTH_LE_GATT_DESCRI
     value
 }
 
+/// The notifications a queue holds at most. A request's answer is a
+/// handful of them and the reader takes them as they come, so only a device
+/// that floods a queue nobody reads gets here: the oldest is dropped then,
+/// the newest being the likeliest answer to what was just asked.
+const QUEUE_MAX: usize = 256;
+
+/// The longest value of a GATT attribute, in bytes (Bluetooth Core
+/// Specification, Vol 3, Part F, 3.2.9).
+const VALUE_MAX: usize = 512;
+
 #[derive(Default)]
 struct Inbox {
     queue: Mutex<VecDeque<Vec<u8>>>,
@@ -343,8 +477,18 @@ struct Inbox {
 }
 
 impl Inbox {
-    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<Vec<u8>>> {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<Vec<u8>>> {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn push(&self, value: Vec<u8>) {
+        let mut queue = self.lock();
+        if queue.len() >= QUEUE_MAX {
+            queue.pop_front();
+        }
+        queue.push_back(value);
+        drop(queue);
+        self.ready.notify_all();
     }
 }
 
@@ -378,25 +522,47 @@ impl GattNotifications {
     }
 }
 
-/// Registration ends before the callback context is released.
+// The inboxes of the live registrations, by the id each one's callback gets
+// as its context. Microsoft's documentation of BluetoothGATTUnregisterEvent
+// does not say whether it waits for a callback that is running, or whether
+// one can still start after it returns, so the context is not a pointer the
+// callback would have to trust: it is a number, looked up here. A callback
+// of a registration that is gone finds nothing and returns. Ids are never
+// used again, so a late callback cannot reach a later registration either.
+static LISTENERS: Mutex<Vec<(usize, Arc<Inbox>)>> = Mutex::new(Vec::new());
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn listeners() -> MutexGuard<'static, Vec<(usize, Arc<Inbox>)>> {
+    LISTENERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lists `inbox` and returns the id its callback is registered with.
+fn listen(inbox: &Arc<Inbox>) -> usize {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    listeners().push((id, inbox.clone()));
+    id
+}
+
+/// Takes the registration `id` off the list. The callback queues under the
+/// list's lock, so once this returns nothing of that registration is queued
+/// any more.
+fn unlisten(id: usize) {
+    listeners().retain(|(listed, _)| *listed != id);
+}
+
+/// A registration: dropped, its callbacks do nothing, then it is unregistered.
 struct GattEvent {
     raw: isize,
-    keepalive: Option<Arc<Inbox>>,
+    id: usize,
 }
 
 impl Drop for GattEvent {
     fn drop(&mut self) {
-        // If unregister fails, keep the callback context alive rather than
-        // risk a dangling pointer.
-        // SAFETY: `raw` is owned by this guard. As in the original code, we
-        // assume successful unregister waits for all callbacks to finish before
-        // releasing the context; this synchronization is not documented by Microsoft.
-        let hr = unsafe { BluetoothGATTUnregisterEvent(self.raw, BLUETOOTH_GATT_FLAG_NONE) };
-        if hr < 0 {
-            if let Some(context) = self.keepalive.take() {
-                let _ = Arc::into_raw(context);
-            }
-        }
+        unlisten(self.id);
+        // SAFETY: `raw` is this guard's own registration, unregistered once.
+        // Nothing here depends on the result, or on whether Windows waits for
+        // a running callback: the callback owns nothing of this guard.
+        unsafe { BluetoothGATTUnregisterEvent(self.raw, BLUETOOTH_GATT_FLAG_NONE) };
     }
 }
 
@@ -405,7 +571,7 @@ unsafe extern "system" fn on_change(
     param: *const c_void,
     context: *const c_void,
 ) {
-    if kind != CharacteristicValueChangedEvent || param.is_null() || context.is_null() {
+    if kind != CharacteristicValueChangedEvent || param.is_null() {
         return;
     }
     // SAFETY: Windows supplies this event structure for this callback kind.
@@ -414,16 +580,26 @@ unsafe extern "system" fn on_change(
     if value.is_null() {
         return;
     }
-    // SAFETY: Windows owns this value and its in-line data through callback.
+    // SAFETY: Windows owns this value through the callback; its header, the
+    // DataSize field, is there whatever the data's length.
     let len = unsafe { (*value).DataSize } as usize;
-    // SAFETY: The in-line data has DataSize bytes per the GATT callback API.
+    // The data must fit the buffer Windows says the value has, and a GATT
+    // value's longest length. `CharacteristicValueDataSize` is documented as
+    // "the size, in bytes, of CharacteristicValue" without saying whether
+    // that counts the DataSize field, so the check is the one that holds
+    // either way; a value that fails it is dropped, not cut.
+    if len > VALUE_MAX || len > event.CharacteristicValueDataSize {
+        return;
+    }
+    // SAFETY: The in-line data has DataSize bytes per the GATT callback API,
+    // checked above against the buffer's size as the event gives it.
     let data = unsafe { std::slice::from_raw_parts(addr_of!((*value).Data).cast::<u8>(), len) };
-    // SAFETY: This pointer comes from the guard's retained Arc<Inbox>. Its
-    // lifetime relies on the inherited assumption that successful unregister
-    // waits for all callbacks; failure retains the Arc indefinitely.
-    let inbox = unsafe { &*context.cast::<Inbox>() };
-    inbox.lock().push_back(data.to_vec());
-    inbox.ready.notify_all();
+    // The context is the registration's id, never dereferenced.
+    let id = context.addr();
+    let listeners = listeners();
+    if let Some((_, inbox)) = listeners.iter().find(|(listed, _)| *listed == id) {
+        inbox.push(data.to_vec());
+    }
 }
 
 #[cfg(test)]
@@ -432,13 +608,13 @@ mod tests {
 
     #[test]
     fn subscription_has_no_variable_data_and_selects_exactly_one_cccd_flag() {
-        let raw = BTH_LE_GATT_DESCRIPTOR {
-            DescriptorType: ClientCharacteristicConfiguration,
+        let raw = RawDescriptor {
+            descriptor_type: ClientCharacteristicConfiguration,
             ..Default::default()
         };
         let desc = GattDescriptor {
             raw,
-            uuid: uuid(&raw.DescriptorUuid),
+            uuid: uuid(&raw.uuid),
         };
         for notify in [false, true] {
             let value = subscription_value(&desc, notify);
@@ -449,5 +625,147 @@ mod tests {
             assert_eq!(flags.IsSubscribeToNotification, notify);
             assert_eq!(flags.IsSubscribeToIndication, !notify);
         }
+    }
+
+    #[test]
+    fn flags_are_bytes_and_any_but_zero_is_set() {
+        // A flag Windows wrote as another byte than 1 is still a flag set.
+        let mut raw = RawCharacteristic {
+            is_notifiable: 0x10,
+            ..Default::default()
+        };
+        raw.uuid.is_short = 0xff;
+        raw.uuid.value.ShortUuid = 0x2a19;
+        let ch = GattCharacteristic {
+            raw,
+            uuid: uuid(&raw.uuid),
+        };
+        assert!(ch.is_notifiable());
+        assert_eq!(ch.uuid(), 0x0000_2a19_0000_1000_8000_0080_5f9b_34fb);
+        assert!(!GattCharacteristic {
+            raw: RawCharacteristic::default(),
+            uuid: 0
+        }
+        .is_notifiable());
+        // A long UUID, as Windows lays a GUID out.
+        let mut long = RawUuid::default();
+        long.value.LongUuid =
+            windows_sys::core::GUID::from_u128(0x52401523_f97c_7f90_0e7f_6c6f4e36db1c);
+        assert_eq!(uuid(&long), 0x52401523_f97c_7f90_0e7f_6c6f4e36db1c);
+    }
+
+    /// Calls the callback as Windows does, for the registration `id`: a
+    /// value of `data` whose DataSize says `claimed` bytes, in a buffer the
+    /// event gives as `buffer` bytes.
+    fn fire(id: usize, data: &[u8], claimed: usize, buffer: usize) {
+        let mut store = vec![0u32; (size_of::<u32>() + data.len().max(1)).div_ceil(4)];
+        let value = store
+            .as_mut_ptr()
+            .cast::<BTH_LE_GATT_CHARACTERISTIC_VALUE>();
+        // SAFETY: The allocation covers the header and every data byte.
+        unsafe {
+            (*value).DataSize = claimed as u32;
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                addr_of_mut!((*value).Data).cast::<u8>(),
+                data.len(),
+            );
+        }
+        let event = BLUETOOTH_GATT_VALUE_CHANGED_EVENT {
+            ChangedAttributeHandle: 1,
+            CharacteristicValueDataSize: buffer,
+            CharacteristicValue: value,
+        };
+        // SAFETY: The event and its value live through the call, as when
+        // Windows makes it. Every test passes a `claimed` that is refused
+        // before the data is read, or no more than `data.len()`.
+        unsafe {
+            on_change(
+                CharacteristicValueChangedEvent,
+                addr_of!(event).cast(),
+                without_provenance(id),
+            )
+        };
+    }
+
+    const NOW: Duration = Duration::ZERO;
+
+    #[test]
+    fn the_callback_queues_only_values_that_fit_their_buffer() {
+        let inbox = GattNotifications::default();
+        let id = listen(&inbox.0);
+        // The buffer's size with the DataSize field counted, and without.
+        fire(id, b"abc", 3, size_of::<u32>() + 3);
+        fire(id, b"de", 2, 2);
+        fire(id, b"", 0, size_of::<u32>());
+        assert_eq!(inbox.next(NOW).as_deref(), Some(&b"abc"[..]));
+        assert_eq!(inbox.next(NOW).as_deref(), Some(&b"de"[..]));
+        assert_eq!(inbox.next(NOW).as_deref(), Some(&b""[..]));
+        // A DataSize past the buffer, or past any GATT value: dropped.
+        fire(id, b"abc", 4, 3);
+        fire(id, b"abc", u32::MAX as usize, 3);
+        let long = vec![7u8; VALUE_MAX + 1];
+        fire(id, &long, long.len(), size_of::<u32>() + long.len());
+        assert_eq!(inbox.next(NOW), None);
+        fire(id, &long[1..], VALUE_MAX, size_of::<u32>() + VALUE_MAX);
+        assert_eq!(inbox.next(NOW).map(|v| v.len()), Some(VALUE_MAX));
+        // Not an event, or no value.
+        let event = BLUETOOTH_GATT_VALUE_CHANGED_EVENT::default();
+        // SAFETY: The callback reads no value from a null pointer.
+        unsafe {
+            on_change(
+                CharacteristicValueChangedEvent,
+                null_mut(),
+                without_provenance(id),
+            );
+            on_change(
+                CharacteristicValueChangedEvent,
+                addr_of!(event).cast(),
+                without_provenance(id),
+            );
+        }
+        assert_eq!(inbox.next(NOW), None);
+        unlisten(id);
+    }
+
+    #[test]
+    fn a_callback_after_its_registration_ended_queues_nothing() {
+        let inbox = GattNotifications::default();
+        let id = listen(&inbox.0);
+        let other = GattNotifications::default();
+        let other_id = listen(&other.0);
+        assert_ne!(id, other_id);
+        fire(id, b"a", 1, 5);
+        unlisten(id);
+        // Windows calling late, or with a context nothing listens under.
+        fire(id, b"late", 4, 8);
+        fire(0, b"none", 4, 8);
+        assert_eq!(inbox.next(NOW).as_deref(), Some(&b"a"[..]));
+        assert_eq!(inbox.next(NOW), None);
+        // The inbox itself outlives its registration: nothing dangles.
+        assert_eq!(Arc::strong_count(&inbox.0), 1);
+        // The other registration is untouched, and a new one of the same
+        // inbox gets an id of its own.
+        fire(other_id, b"b", 1, 5);
+        assert_eq!(other.next(NOW).as_deref(), Some(&b"b"[..]));
+        let again = listen(&inbox.0);
+        assert!(again != id && again != other_id);
+        unlisten(again);
+        unlisten(other_id);
+        assert_eq!(Arc::strong_count(&other.0), 1);
+    }
+
+    #[test]
+    fn a_full_queue_drops_its_oldest_notification() {
+        let inbox = GattNotifications::default();
+        let id = listen(&inbox.0);
+        for i in 0..QUEUE_MAX + 2 {
+            fire(id, &(i as u16).to_le_bytes(), 2, 6);
+        }
+        unlisten(id);
+        assert_eq!(inbox.0.lock().len(), QUEUE_MAX);
+        assert_eq!(inbox.next(NOW), Some(2u16.to_le_bytes().to_vec()));
+        inbox.clear();
+        assert_eq!(inbox.next(NOW), None);
     }
 }
