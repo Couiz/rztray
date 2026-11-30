@@ -86,7 +86,7 @@ echo "Target dir: $base_target (demo: $base_target-demo)"
 win_tests() {
     local artifacts="$logs/windows-artifacts.json" folder exe copy failed=0
     local -a executables
-    cargo test --workspace --target x86_64-pc-windows-gnu --no-run --message-format=json > "$artifacts" || return
+    cargo test --locked --workspace --target x86_64-pc-windows-gnu --no-run --message-format=json > "$artifacts" || return
     # Cargo JSON identifies this build's test harnesses, excluding stale exes.
     folder=$(mktemp -d "$PWD/target-demo/windows-tests.XXXXXXXX")
     python3 -c 'import json,sys; [print(x["executable"]) for x in map(json.loads,sys.stdin) if x.get("reason")=="compiler-artifact" and x.get("profile",{}).get("test") and x.get("executable")]' < "$artifacts" > "$logs/windows-executables.txt"
@@ -107,20 +107,20 @@ run_step() {
     case $name in demo-*) export CARGO_TARGET_DIR="$base_target-demo" ;; esac
     case $name in
         fmt) cargo fmt --all --check ;;
-        clippy) cargo clippy --workspace --all-targets -- -D warnings ;;
-        clippy-win) cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings ;;
-        test) cargo test --workspace ;;
+        clippy) cargo clippy --locked --workspace --all-targets -- -D warnings ;;
+        clippy-win) cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings ;;
+        test) cargo test --locked --workspace ;;
         test_*)
             if [ "$name" = test_install ]; then export RZ_TEST_POWERSHELL=require; fi
             bash "tools/$name.sh" ;;
         build) cargo win ;;
-        demo-clippy) cargo clippy --workspace --all-targets --features rztray/demo -- -D warnings ;;
-        demo-clippy-win) cargo clippy --workspace --all-targets --features rztray/demo --target x86_64-pc-windows-gnu -- -D warnings ;;
-        demo-test) cargo test --workspace --features rztray/demo ;;
+        demo-clippy) cargo clippy --locked --workspace --all-targets --features rztray/demo -- -D warnings ;;
+        demo-clippy-win) cargo clippy --locked --workspace --all-targets --features rztray/demo --target x86_64-pc-windows-gnu -- -D warnings ;;
+        demo-test) cargo test --locked --workspace --features rztray/demo ;;
         demo-build) cargo win -p rztray --features rztray/demo ;;
         deny)
             command -v cargo-deny >/dev/null || { echo 'Missing cargo-deny: run cargo install --locked cargo-deny in WSL' >&2; return 1; }
-            cargo deny --all-features check ;;
+            cargo deny --locked --all-features check ;;
         win-tests) win_tests ;;
     esac
 }

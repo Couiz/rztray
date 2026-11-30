@@ -1,0 +1,8 @@
+# The Rust release every build uses: a developer's, CI's and the one that
+# builds the published exes. rustup installs it on first use. Dependabot
+# proposes the next one (.github/dependabot.yml).
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-gnu"]

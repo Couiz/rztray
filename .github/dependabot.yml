@@ -1,0 +1,22 @@
+# Version updates, one pull request each, checked by CI like any other:
+# the actions the workflows pin by commit, the crates in Cargo.lock and the
+# Rust release in rust-toolchain.toml. A new version waits a week before it
+# is proposed (security updates do not wait).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly

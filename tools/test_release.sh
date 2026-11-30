@@ -5,6 +5,7 @@
 # `check` on the real repository (and `package` on real exes when
 # RZ_RELEASE_EXE_DIR is set). CI runs it.
 set -euo pipefail
+unset CDPATH
 
 here=$(cd "$(dirname "$0")" && pwd)
 script="$here/release.sh"
@@ -185,6 +186,11 @@ else
     pass "SHA256SUMS format"
 fi
 expect_err "output not empty" "is not empty" bash "$script" package "$tmp/exe" "$tmp/out"
+# An exported CDPATH must not send package's `cd OUT_DIR` into another folder.
+mkdir -p "$tmp/decoy/rel-out"
+(cd "$tmp/repo" && CDPATH="$tmp/decoy" bash "$script" package "$tmp/exe" rel-out > /dev/null 2> "$tmp/err") &&
+    [ -f "$tmp/repo/rel-out/SHA256SUMS" ] && [ -z "$(ls -A "$tmp/decoy/rel-out")" ] &&
+    pass "package with CDPATH set" || fail "package with CDPATH set: $(cat "$tmp/err")"
 fake_exe "$tmp/exe/rzctl.exe" 1.2.2
 expect_err "exe version mismatch" "rzctl.exe: FileVersion is '1.2.2', not '1.2.3'" bash "$script" package "$tmp/exe" "$tmp/out2"
 # The expected version as part of a longer one, or a key missing.
@@ -206,6 +212,13 @@ expect_err "exe version 0.1.0 for 0.1.0-beta.1" "rzctl.exe: FileVersion is '0.1.
 fake_exe "$tmp/exe/rzctl.exe" 0.1.0-beta.1
 expect_ok "package a pre-release" bash "$script" package "$tmp/exe" "$tmp/out4"
 [ -f "$tmp/out4/rztray-0.1.0-beta.1-windows-x64.zip" ] && pass "pre-release zip name" || fail "pre-release zip name: $(ls "$tmp/out4")"
+# package checks the version itself: it goes into the zip's name.
+for v in 1.2 1.2.3+build.1 '1.2.3/../x' '1.2.3 x'; do
+    setup "$v" "## [$v]"$'\n\n- x\n'
+    expect_err "package refuses version $v" "is not X.Y.Z" bash "$script" package "$tmp/exe" "$tmp/out5"
+done
+[ ! -e "$tmp/out5" ] && pass "nothing packaged for a bad version" || fail "nothing packaged for a bad version"
+setup 0.1.0-beta.1 $'## [0.1.0-beta.1]\n\n- x\n'
 rm "$tmp/exe/rzctl.exe"
 expect_err "missing exe" "missing" bash "$script" package "$tmp/exe" "$tmp/out3"
 

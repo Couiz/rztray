@@ -54,25 +54,25 @@ More detail: the rules as rzproto implements them are in [docs/protocol.md](docs
 
 There are two supported ways to build, both described in [docs/building.md](docs/building.md):
 
-- natively on Windows with rustup (toolchain `stable-x86_64-pc-windows-gnu`) and MinGW-w64 from WinLibs, or
+- natively on Windows with rustup (default host `x86_64-pc-windows-gnu`) and MinGW-w64 from WinLibs, or
 - cross-compiling from Linux or WSL with the `x86_64-pc-windows-gnu` target and `gcc-mingw-w64-x86-64`.
 
-`cargo win` builds the release exes; `cargo test` runs the tests on the host. With the repository on a Windows drive, `bash tools/build.sh` builds from WSL (`--fmt`, `--test` and `--clippy` add the format check, the tests and clippy; `--win-tests` builds the tests for Windows without running them).
+`rust-toolchain.toml` names the Rust release every build uses, CI's and the published exes' included; `rustup toolchain install` in the checkout installs it. `cargo win` builds the release exes; `cargo test` runs the tests on the host. With the repository on a Windows drive, `bash tools/build.sh` builds from WSL (`--fmt`, `--test` and `--clippy` add the format check, the tests and clippy; `--win-tests` builds the tests for Windows without running them).
 
 CI runs the checks on every pull request, and a pull request must pass them. `tools/ci.sh` runs the same ones on your computer with one command; from a Windows checkout, `wsl -- bash tools/ci.sh`. They are these commands (and every `tools/test_*.sh` found in the checkout):
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
-cargo test --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+cargo test --locked --workspace
 bash tools/test_install.sh
 bash tools/test_release.sh
 cargo win
-cargo deny --all-features check
+cargo deny --locked --all-features check
 ```
 
-and the same clippy, test and build steps with `--features rztray/demo`. `tools/test_install.sh` runs its PowerShell part when `powershell.exe` or `pwsh` is on `PATH` and skips it otherwise; the CI runner requires it. `cargo deny` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) installed (`cargo install --locked cargo-deny` in WSL); its configuration is `deny.toml`.
+and the same clippy, test and build steps with `--features rztray/demo`. `--locked` (which the `win` alias has too) fails the command when `Cargo.lock` no longer matches `Cargo.toml`, rather than rewriting it: commit the lock file with the change that needs it. `tools/test_install.sh` runs its PowerShell part when `powershell.exe` or `pwsh` is on `PATH` and skips it otherwise; the CI runner requires it. `cargo deny` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) installed (`cargo install --locked cargo-deny` in WSL); its configuration is `deny.toml`.
 
 The script continues after failures, streams output, and prints a summary and failed log paths. It keeps the newest five `target-demo/ci.XXXXXXXX` log folders per checkout. `--fail-fast` stops early; `--list`, `--only STEP,...` and `--skip STEP,...` select checks. Partial runs cannot record a status. Build output uses the same per-checkout Linux cache as `tools/build.sh`, or `CARGO_TARGET_DIR`, with a separate demo directory.
 
@@ -86,7 +86,7 @@ For agents:
 
 `tools/worktrees.sh` runs from the main checkout or any worktree and lists every registered worktree and its verdict by default. `removable (clean, pushed, unlocked)` describes Git state, not whether a thread or process still uses it. Use `git worktree lock <path>` to protect one from this script. A T3 thread resumed after removal silently starts in an empty folder that is no repository; `git worktree add <same path> <branch>` restores its checkout. It fetches and prunes origin first, keeping PR heads under the private `refs/rztray/pull/*` namespace (`--no-fetch` uses existing branch and PR refs). Removal refuses the main checkout, the current checkout, locks, uncommitted changes including untracked files, and any commit reachable from HEAD that is not reachable from an origin remote-tracking ref or an origin PR head. Commits replaced by a force-push (rebase) stay kept; inspect and delete those worktrees by hand. Ignored files do not block removal. Explicit names or paths are the normal mode; `--remove --finished` additionally requires inactivity for `--min-age-hours N` (24 by default), using the newest root or Git admin entry mtime, including logs. `--dry-run` previews removals. The tool uses plain `git worktree remove`, never force, leaves branches and stash alone, and runs the full target-cache prune after real removal attempts (orphans, age and size cap). It never runs global worktree pruning. If the app holds an empty folder open, removal succeeds and the folder can be deleted once that process ends. If Git refuses and the worktree remains registered with its checkout .git entry, it reports kept. If the checkout is gone but its admin entry remains in use, it reports removed and exits successfully; a later manual `git worktree prune` clears that registration. If Git unregisters it but cannot delete files, it exits nonzero and prints the path of the unregistered leftover, holding the files git did not delete; delete that folder by hand once nothing uses it.
 
-The workflow runs on GitHub's runner unless the repository variable `CI_RUNNER` names another one (a JSON list of labels, such as `["self-hosted","rztray"]`), which must already have the Rust toolchain with the Windows target, MinGW-w64, cargo-deny and `pwsh`. A release does not follow that variable: the exes it publishes are built on GitHub's runner, or on the one `RELEASE_RUNNER` names, so that nothing a pull request's code left on a runner can reach them. The workflow does not run on `main` after a merge: the merged tree was tested in its pull request.
+The workflow runs on GitHub's runner unless the repository variable `CI_RUNNER` names another one (a JSON list of labels, such as `["self-hosted","rztray"]`), which must already have the Rust toolchain with the Windows target, MinGW-w64, cargo-deny and `pwsh`. A runner of your own is a risk to weigh before setting the variable: CI runs a pull request's code, from a fork too, and a runner that stays between jobs keeps what that code left behind. The variable is no guard either, because on a pull request the workflow file is the pull request's own version and can name any runner. Only the approval GitHub asks for before it runs an outside contributor's workflows stands between a fork and such a runner. A release never follows the variable, and neither does the release workflow's dry run on a pull request: the exes a release publishes are always built on GitHub's runner, from nothing (no build cache), so that nothing a pull request's code left on a runner can reach them. The workflow does not run on `main` after a merge: the merged tree was tested in its pull request.
 
 When CI cannot run, a maintainer can record a local run instead: after pushing a clean commit, add `--status` to publish a `ci/local` commit status. This requires a complete run, no tracked changes or untracked non-ignored files, and HEAD accessible through the origin GitHub repository API. The script checks cleanliness and HEAD again before posting. `--status-dry-run` uses the same preconditions and prints the exact request without posting it. Check a PR with `gh pr checks N --repo OWNER/REPO`: no status means no recorded run on that head commit.
 

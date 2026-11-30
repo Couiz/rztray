@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# Named, so every step runs under `bash -eo pipefail`: a failure on the left
+# of a pipe fails the step. The unnamed default is `bash -e`, without it.
+defaults:
+  run:
+    shell: bash
+
 # Called from release.yml, github.workflow is "Release", so a release run and a
 # CI run on the same ref do not cancel each other. The prefix keeps the group
 # apart from release.yml's own "release-<ref>": group names ignore case.
@@ -26,12 +32,20 @@ jobs:
     # must already have what the Toolchain step installs, and pwsh. Without
     # the variable the job runs on GitHub's runner. tools/ci.sh runs the same
     # checks on a developer's computer.
-    # A release (this workflow called from release.yml) does not follow
-    # CI_RUNNER: a runner that stays between jobs keeps what pull requests'
-    # code left in its account (cargo's configuration, the toolchain), and
-    # the exes built here are the ones published. It builds on GitHub's
-    # runner, or on the one RELEASE_RUNNER names.
-    runs-on: ${{ fromJSON((github.workflow == 'CI' && vars.CI_RUNNER) || (github.workflow != 'CI' && vars.RELEASE_RUNNER) || '"ubuntu-24.04"') }}
+    # Before setting it, know what a runner of our own is exposed to. This
+    # job runs a pull request's code (its tests, its build scripts), from a
+    # fork too, and a runner that stays between jobs keeps what that code
+    # left in its account. The expression below is no guard either: on
+    # pull_request this file is the pull request's version, so a pull
+    # request can name `runs-on: self-hosted` itself. All that stands
+    # between a fork and such a runner is the approval GitHub asks for
+    # before it runs an outside contributor's workflows.
+    # A release (this workflow called from release.yml, where
+    # github.workflow is "Release") never follows the variable, and neither
+    # does release.yml's dry run on a pull request: the exes built here are
+    # the ones published, so they are built on GitHub's runner, a machine
+    # nothing ran on before.
+    runs-on: ${{ fromJSON((github.workflow == 'CI' && vars.CI_RUNNER) || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain
@@ -42,40 +56,51 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-mingw-w64-x86-64
-          rustup target add x86_64-pc-windows-gnu
-          rustup component add rustfmt clippy
+          # The toolchain rust-toolchain.toml pins, with its components and
+          # the Windows target.
+          rustup toolchain install
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/deny.tgz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/$DENY.tar.gz"
           echo "$DENY_SHA256  $RUNNER_TEMP/deny.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP"
           install -m 755 "$RUNNER_TEMP/$DENY/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+      # What built the exes, for the log. MinGW-w64 is the image's or apt's
+      # current package, not a pinned one: its startup code and import
+      # libraries are linked into the exes.
+      - name: Toolchain versions
+        run: |
+          rustc -Vv
+          cargo -V
+          for tool in gcc ld; do
+            version=$("x86_64-w64-mingw32-$tool" --version)
+            echo "${version%%$'\n'*}"
+          done
+          dpkg-query -W 'gcc-mingw-w64-x86-64*' mingw-w64-x86-64-dev binutils-mingw-w64-x86-64 2> /dev/null || true
       # GitHub's runner: in the checkout, where rust-cache keeps it. Our own
       # runner: outside the checkout, which the next run's checkout cleans, so
-      # pull requests build on what the last run left. A release never does:
-      # it builds from nothing, in a folder the runner empties after the job.
+      # pull requests build on what the last run left.
       - name: Target directories
         env:
           HOSTED: ${{ runner.environment == 'github-hosted' }}
-          RELEASE: ${{ github.workflow != 'CI' }}
         run: |
           if [ "$HOSTED" = true ]; then
             dir=$GITHUB_WORKSPACE/target demo=$GITHUB_WORKSPACE/target-demo-build
-          elif [ "$RELEASE" = true ]; then
-            dir=$RUNNER_TEMP/target demo=$RUNNER_TEMP/target-demo
           else
             dir=$HOME/.cache/rztray-ci-target demo=$HOME/.cache/rztray-ci-target-demo
           fi
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
           echo "DEMO_TARGET_DIR=$demo" >> "$GITHUB_ENV"
+      # Not for a release, nor its dry run: the exes that are published are
+      # built from nothing, never on build output an earlier run saved.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && github.workflow == 'CI'
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy (host)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Clippy (Windows)
-        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
       - name: Test (host)
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Test the local CI runner (stand-in commands)
         run: bash tools/test_ci.sh
       - name: Test the install script (stubbed, temporary folders)
@@ -105,11 +130,11 @@ jobs:
       - name: Demo (clippy, test, build)
         run: |
           export CARGO_TARGET_DIR=$DEMO_TARGET_DIR
-          cargo clippy --workspace --all-targets --features rztray/demo -- -D warnings
-          cargo clippy --workspace --all-targets --features rztray/demo --target x86_64-pc-windows-gnu -- -D warnings
-          cargo test --workspace --features rztray/demo
+          cargo clippy --locked --workspace --all-targets --features rztray/demo -- -D warnings
+          cargo clippy --locked --workspace --all-targets --features rztray/demo --target x86_64-pc-windows-gnu -- -D warnings
+          cargo test --locked --workspace --features rztray/demo
           cargo win -p rztray --features rztray/demo
       # Advisories, bans, licences and sources, configured in deny.toml. A
       # step, not a job of its own: a job is billed a whole minute for 25 s.
       - name: Deny
-        run: cargo deny --all-features check
+        run: cargo deny --locked --all-features check

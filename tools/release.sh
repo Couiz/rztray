@@ -27,6 +27,8 @@
 #       "--latest=false", so an older version published last never takes
 #       "latest" from a newer one.
 set -euo pipefail
+# An exported CDPATH would send a relative cd elsewhere, and make it print.
+unset CDPATH
 
 die() { echo "release.sh: $*" >&2; exit 1; }
 
@@ -69,11 +71,19 @@ changelog_section() {
         END { if (first) for (i = first; i <= last; i++) print line[i] }' CHANGELOG.md
 }
 
+# cargo_version, checked: only a semantic version goes on into tags, file
+# names and the workflow's outputs.
+release_version() {
+    local v
+    v=$(cargo_version)
+    [[ $v =~ $semver_re ]] ||
+        die "Cargo.toml version $v is not X.Y.Z or X.Y.Z-PRE (semantic versioning, no build metadata)"
+    printf '%s\n' "$v"
+}
+
 cmd_check() {
     local tag=${1:-} notes=${2:-} version prerelease body
-    version=$(cargo_version)
-    [[ $version =~ $semver_re ]] ||
-        die "Cargo.toml version $version is not X.Y.Z or X.Y.Z-PRE (semantic versioning, no build metadata)"
+    version=$(release_version)
     if [ -n "$tag" ] && [ "$tag" != "v$version" ]; then
         die "tag $tag does not match the Cargo.toml version $version (expected v$version)"
     fi
@@ -91,7 +101,7 @@ cmd_check() {
 cmd_package() {
     [ $# -eq 2 ] || die "usage: release.sh package EXE_DIR OUT_DIR"
     local exe_dir=$1 out=$2 version zip f
-    version=$(cargo_version)
+    version=$(release_version)
     for f in rztray.exe rzctl.exe; do
         [ -f "$exe_dir/$f" ] || die "missing $exe_dir/$f"
     done
