@@ -54,5 +54,5 @@ body:
     id: crashlog
     attributes:
       label: Crash log
-      description: If rztray crashed, the last lines of `%LOCALAPPDATA%\rztray\crash.log`.
+      description: If rztray crashed, the last lines of `%LOCALAPPDATA%\rztray\crash.log`. Read them before you paste them. The log can hold the folder rztray runs from, and with it your Windows user name; replace what you don't want published.
       render: text

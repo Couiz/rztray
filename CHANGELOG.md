@@ -77,6 +77,9 @@ GitHub are the section of the released version.
 - The flyout has no Refresh button (it reads the devices when it opens, and
   the tray menu keeps Refresh): "More settings" takes the whole row.
 - In Polish, "Uruchamiaj z systemem Windows" is "Uruchamiaj z systemem".
+- A dump (`rzctl dump`, **Save diagnostics**) no longer holds the names
+  Synapse gave the device's onboard profiles: each is shown as a `*` per
+  character, and its bytes are masked in the raw frames too.
 
 ### Fixed
 

@@ -271,6 +271,24 @@ pub fn targets(s: &mut Session) -> Result<Vec<u8>> {
     }
 }
 
+/// The name block's command, for the dump's frame masking.
+pub(crate) const NAME_CMD: (u8, u8) = (0x05, 0x88);
+/// Where the block's bytes start in an answer to [`NAME_CMD`], after
+/// `[id, off BE16, size BE16]`.
+pub(crate) const NAME_DATA_AT: usize = 5;
+
+/// Masks bytes of a name block for a dump: every byte but 0 becomes `*`.
+/// The block holds what the owner typed into Synapse (the profile's name
+/// and the start of the owner field) and Synapse's GUID of the profile.
+pub(crate) fn mask_block(bytes: &mut [u8]) {
+    for b in bytes.iter_mut().filter(|b| **b != 0) {
+        *b = b'*';
+    }
+}
+
+/// The readings of a dump. A profile's name is the owner's own text, so
+/// only its length is shown, as `*`; the dump masks the name block in the
+/// raw frames too ([`mask_block`]).
 pub fn dump(s: &mut Session, _cap: &Cap, out: &mut Readings) {
     out.read(s, "max profiles", |s| max(s).map(|n| n.to_string()));
     out.read(s, "active profile", |s| active(s).map(|p| p.to_string()));
@@ -280,8 +298,15 @@ pub fn dump(s: &mut Session, _cap: &Cap, out: &mut Readings) {
         Ok(format!("{filled:?}"))
     });
     for id in filled.into_iter().filter(|&id| id != 1) {
-        out.read(s, format!("profile {id} name"), |s| {
-            name(s, id).map(|n| n.unwrap_or_else(|| "(none)".into()))
+        out.read(s, format!("profile {id} name"), |s| match name(s, id) {
+            Ok(Some(n)) => Ok("*".repeat(n.chars().count())),
+            Ok(None) => Ok("(none)".into()),
+            // A cut answer is printed with its bytes.
+            Err(Error::Unexpected { cmd, mut data }) => {
+                mask_block(data.get_mut(NAME_DATA_AT..).unwrap_or_default());
+                Err(Error::Unexpected { cmd, data })
+            }
+            Err(e) => Err(e),
         });
     }
 }
@@ -562,9 +587,26 @@ mod tests {
                 "max profiles: 3",
                 "active profile: 2",
                 "profiles: [1, 2]",
-                "profile 2 name: Work",
+                "profile 2 name: ****",
             ]
         );
         assert!(fake.sent().iter().all(|r| r.id & 0x80 != 0));
+
+        // An answer cut short is an error that prints its bytes: the
+        // block's are masked there too, the header's are not.
+        fake.answer_exact(0x05, 0x88, &a[..5 + 16 + 4]);
+        let mut out = Readings::default();
+        dump(&mut s, cap, &mut out);
+        let e = out.items[3].value.as_ref().unwrap_err().to_string();
+        assert!(e.starts_with("05/88: unexpected response [02, 00, 00, 00, 40, 2a, "));
+        assert!(!e.contains("11") && !e.contains("57"), "{e}");
+    }
+
+    #[test]
+    fn masks_name_blocks() {
+        let mut b = *b"\x11\xffWork\0\0\x01";
+        mask_block(&mut b);
+        assert_eq!(&b, b"******\0\0*");
+        mask_block(&mut []);
     }
 }

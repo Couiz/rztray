@@ -148,7 +148,7 @@ Some settings take plain numbers rather than names: `rzctl fans low 1500` sets a
 
 1. `rzctl list` shows the connected devices, numbered, with their product id, link, status and channel. Besides enumerating, it sends read commands to HyperSpeed DualLink dongles to learn which devices they carry; no settings are changed.
 2. `rzctl SELECTOR help` (the number or product id from `list`) shows what its entry offers.
-3. `rzctl dump --out dump.txt`, or **Save diagnostics** on the device's Power & device page in rztray (called Device where the device has no battery and no power settings), writes a read-only report: every setting in the entry read once, with the decoded value and the raw bytes. The serial number is masked. `--probe` also tries a fixed set of further read commands.
+3. `rzctl dump --out dump.txt`, or **Save diagnostics** on the device's Power & device page in rztray (called Device where the device has no battery and no power settings), writes a read-only report: every setting in the entry read once, with the decoded value and the raw bytes. The serial number and the names of onboard profiles are masked. `--probe` also tries a fixed set of further read commands.
 
 How to send it, and what helps besides the dump: [CONTRIBUTING.md](../CONTRIBUTING.md#1-a-dump-from-an-untested-device). A device becomes verified after the maintainers have reviewed an owner's report that its settings work on hardware ([CONTRIBUTING.md](../CONTRIBUTING.md#how-a-device-goes-from-untested-to-verified)).
 

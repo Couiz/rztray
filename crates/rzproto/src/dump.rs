@@ -13,13 +13,14 @@
 //! Bluetooth headset its identity, settings and lighting through its
 //! (`cap::audio::kitty`). Sessions are read-only: nothing is written.
 //! Serial numbers are masked but for their last four characters unless
-//! `full_serial`, in the raw frames too.
+//! `full_serial`, in the raw frames too. Synapse's profile names are
+//! always masked, value and frames: only a name's length is shown.
 
 use std::fmt::Write as _;
 
 use crate::ble::{self, BleSession};
 use crate::cap::camera::CameraSession;
-use crate::cap::{self, identity, Readings};
+use crate::cap::{self, identity, profiles, Readings};
 use crate::catalog::{
     DeviceInfo, HidChannel, P25Frame, Status as EntryStatus, TidPolicy, TransportSpec,
 };
@@ -185,7 +186,9 @@ pub fn collections(found: &[Found]) -> String {
 
 /// Formats a frame as `> report id | header | arguments | trailer`, the
 /// arguments without their trailing zeros. With `mask`, a serial number
-/// in an answer is masked but for its last four characters.
+/// in an answer is masked but for its last four characters. A profile's
+/// name block in an answer is masked whole, with or without `mask`
+/// ([`profiles::mask_block`]).
 fn frame_line(frame: &P25Frame, f: &Frame, mask: bool) -> String {
     let b = &f.bytes;
     let head = 1 + 8;
@@ -194,6 +197,10 @@ fn frame_line(frame: &P25Frame, f: &Frame, mask: bool) -> String {
         return f.to_string();
     }
     let mut bytes = b.clone();
+    if f.dir == Dir::In && (b[7], b[8]) == profiles::NAME_CMD {
+        let block = &mut bytes[head..head + args];
+        profiles::mask_block(block.get_mut(profiles::NAME_DATA_AT..).unwrap_or_default());
+    }
     if mask && f.dir == Dir::In && SERIALS.contains(&(b[7], b[8])) {
         let arg = &mut bytes[head..head + args];
         let n = arg.iter().position(|&c| c == 0).unwrap_or(arg.len());
@@ -666,6 +673,47 @@ mod tests {
         assert!(text.contains("dongle firmware (00/93)"), "{text}");
         assert!(text.contains("dongle LEDs"), "{text}");
         assert!(!text.contains("probe"), "{text}");
+    }
+
+    #[test]
+    fn profile_names_are_masked_in_values_and_frames() {
+        use crate::cap::testing::TEST_KBD;
+        let fake = testing::fake();
+        fake.answer(0x05, 0x81, &[2, 1, 2]);
+        fake.answer(0x05, 0x84, &[2]);
+        // The name block: Synapse's GUID, the name, the owner further on.
+        let mut block = vec![2, 0, 0, 0, 64];
+        block.extend_from_slice(&[0x11; 16]);
+        block.extend_from_slice("Zażółć".as_bytes());
+        block.resize(5 + 60, 0);
+        block.extend_from_slice(b"Jan");
+        fake.answer(0x05, 0x88, &block);
+        // `full_serial` is about serial numbers only.
+        for full_serial in [false, true] {
+            let mut s = testing::session(&TEST_KBD, &fake);
+            let opts = DumpOptions {
+                probe: false,
+                full_serial,
+            };
+            let text = session(&mut s, &opts);
+            only_reads(&fake);
+            assert!(text.contains("  profile 2 name: ******\n"), "{text}");
+            assert!(!text.contains("Za"), "{text}");
+            // The frames: the answer's header whole, the GUID, the name's
+            // ten bytes and the owner's as "*" (0x2a), zeros kept.
+            let masked = format!(
+                "|0200000040{}{}{}|",
+                "2a".repeat(16 + 10),
+                "00".repeat(60 - 26),
+                "2a".repeat(3)
+            );
+            assert!(text.contains(&masked), "{text}");
+            for raw in ["11111111", "5a61c5bc", "4a616e"] {
+                assert!(!text.contains(raw), "{raw} in {text}");
+            }
+            // The request, which holds no name, is as it was sent.
+            assert!(text.contains("|020040|"), "{text}");
+        }
     }
 
     #[test]
