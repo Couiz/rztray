@@ -17,7 +17,8 @@
 #       exes, LICENSE and README.md at the zip's root) and SHA256SUMS (one
 #       `sha256sum` line per other file, LF, no paths). Checks first that the
 #       FileVersion and ProductVersion strings of each exe's version resource
-#       are exactly the Cargo version.
+#       are exactly the Cargo version, and that each exe's load configuration
+#       tells Windows to take its imported DLLs from System32 only.
 #
 #   bash tools/release.sh release-flags VERSION [LATEST_TAG]
 #       Prints the `gh release create` flags that say whether VERSION becomes
@@ -151,6 +152,52 @@ for path in paths:
             sys.exit(f"release.sh: {path}: no {key} string in the version resource")
         if any(v != version for v in got):
             sys.exit(f"release.sh: {path}: {key} is {', '.join(map(repr, got))}, not {version!r}")
+PY
+    # The exes ask Windows to resolve the DLLs they import from System32
+    # only, never from their own folder: DependentLoadFlags in the PE load
+    # configuration (crates/rzsys/src/os/image.rs). GNU ld writes that
+    # directory only since binutils 2.45 and an older one leaves it out
+    # without a word, so it is looked for here, in the 64-bit image's
+    # headers: data directory 10, a structure of at least 148 bytes (a
+    # shorter one Windows ignores) with LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+    # at offset 78.
+    python3 -I - "$exe_dir/rztray.exe" "$exe_dir/rzctl.exe" <<'PY'
+import struct, sys
+
+def dependent_load_flags(data):
+    if data[:2] != b"MZ":
+        return None
+    (pe,) = struct.unpack_from("<I", data, 0x3C)
+    if data[pe:pe + 4] != b"PE\0\0":
+        return None
+    (sections,) = struct.unpack_from("<H", data, pe + 6)
+    (optional_size,) = struct.unpack_from("<H", data, pe + 20)
+    optional = pe + 24
+    if struct.unpack_from("<H", data, optional)[0] != 0x20B:
+        return None
+    (directories,) = struct.unpack_from("<I", data, optional + 108)
+    if directories <= 10:
+        return None
+    rva, size = struct.unpack_from("<II", data, optional + 112 + 10 * 8)
+    table = optional + optional_size
+    for i in range(sections):
+        _, address, raw_size, raw = struct.unpack_from("<IIII", data, table + 40 * i + 8)
+        at = rva - address
+        if 0 <= at and at + size <= raw_size and size >= 148:
+            config = data[raw + at:raw + at + size]
+            if len(config) == size and struct.unpack_from("<I", config)[0] == size:
+                return struct.unpack_from("<H", config, 78)[0]
+    return None
+
+for path in sys.argv[1:]:
+    try:
+        flags = dependent_load_flags(open(path, "rb").read())
+    except struct.error:
+        flags = None
+    if flags != 0x800:
+        found = "none" if flags is None else f"DependentLoadFlags {flags:#x}"
+        sys.exit(f"release.sh: {path}: no load configuration that takes imported DLLs from System32 only "
+                 f"(found: {found}; want 0x800). Was it linked with binutils older than 2.45?")
 PY
     mkdir -p "$out"
     cp "$exe_dir/rztray.exe" "$exe_dir/rzctl.exe" "$out/"

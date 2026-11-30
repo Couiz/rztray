@@ -38,22 +38,45 @@ EOF
 
 # A stand-in exe whose version resource has a FileVersion string $2 and a
 # ProductVersion string $3 (default: $2; "-": no such string), laid out as
-# String structures like windres writes them.
+# String structures like windres writes them, in a 64-bit PE image with one
+# section. Its load configuration is $4: "SIZE:FLAGS", the structure's
+# length and its DependentLoadFlags (default 320:0x800, as the real exes
+# have), or "-" for an image without one.
 fake_exe() {
-    python3 -I - "$1" "$2" "${3:-$2}" <<'PY'
+    python3 -I - "$1" "$2" "${3:-$2}" "${4:-320:0x800}" <<'PY'
 import struct, sys
-path, file_version, product_version = sys.argv[1:]
+path, file_version, product_version, load_config = sys.argv[1:]
 def entry(key, value):
     k = (key + "\0").encode("utf-16-le")
     k += b"\0" * (-(len(k) + 6) % 4)
     v = (value + "\0").encode("utf-16-le")
     body = struct.pack("<HHH", 6 + len(k) + len(v), len(value) + 1, 1) + k + v
     return body + b"\0" * (-len(body) % 4)
-data = b"MZ" + b"\0" * 62 + entry("FileVersion", file_version)
+body = entry("FileVersion", file_version)
 if product_version != "-":
-    data += entry("ProductVersion", product_version)
+    body += entry("ProductVersion", product_version)
+body += path.encode()
+config = b""
+if load_config != "-":
+    size, flags = (int(x, 0) for x in load_config.split(":"))
+    config = bytearray(size)
+    struct.pack_into("<I", config, 0, size)
+    struct.pack_into("<H", config, 78, flags)
+# DOS header, PE signature, COFF header, PE32+ optional header with 16 data
+# directories (the load configuration is the 11th), one section header.
+pe, optional_size, rva = 0x40, 240, 0x1000
+raw = pe + 24 + optional_size + 40
+dos = b"MZ" + b"\0" * 58 + struct.pack("<I", pe)
+coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, optional_size, 0x22)
+optional = bytearray(optional_size)
+struct.pack_into("<H", optional, 0, 0x20B)
+struct.pack_into("<I", optional, 108, 16)
+if config:
+    struct.pack_into("<II", optional, 112 + 10 * 8, rva, len(config))
+length = len(config) + len(body)
+section = struct.pack("<8sIIII16x", b".rdata", length, rva, length, raw)
 with open(path, "wb") as f:
-    f.write(data + path.encode())
+    f.write(dos + b"PE\0\0" + coff + bytes(optional) + section + bytes(config) + body)
 PY
 }
 
@@ -212,6 +235,22 @@ expect_err "exe version 0.1.0 for 0.1.0-beta.1" "rzctl.exe: FileVersion is '0.1.
 fake_exe "$tmp/exe/rzctl.exe" 0.1.0-beta.1
 expect_ok "package a pre-release" bash "$script" package "$tmp/exe" "$tmp/out4"
 [ -f "$tmp/out4/rztray-0.1.0-beta.1-windows-x64.zip" ] && pass "pre-release zip name" || fail "pre-release zip name: $(ls "$tmp/out4")"
+# The exes must ask Windows for their imported DLLs from System32 only: the
+# load configuration an old linker leaves out.
+setup 0.1.0-beta.1 $'## [0.1.0-beta.1]\n\n- x\n'
+for bad in - 320:0 320:0x1000 112:0x800 147:0x800; do
+    fake_exe "$tmp/exe/rztray.exe" 0.1.0-beta.1 0.1.0-beta.1 "$bad"
+    expect_err "exe with load configuration $bad" "rztray.exe: no load configuration" bash "$script" package "$tmp/exe" "$tmp/out6"
+done
+fake_exe "$tmp/exe/rztray.exe" 0.1.0-beta.1
+fake_exe "$tmp/exe/rzctl.exe" 0.1.0-beta.1 0.1.0-beta.1 -
+expect_err "rzctl.exe without a load configuration" "rzctl.exe: no load configuration" bash "$script" package "$tmp/exe" "$tmp/out6"
+fake_exe "$tmp/exe/rzctl.exe" 0.1.0-beta.1 0.1.0-beta.1 148:0x800
+expect_ok "a load configuration of 148 bytes" bash "$script" package "$tmp/exe" "$tmp/out6"
+printf 'MZ' > "$tmp/exe/rzctl.exe"
+expect_err "an exe that is no PE image" "rzctl.exe: no" bash "$script" package "$tmp/exe" "$tmp/out7"
+[ ! -e "$tmp/out7" ] && pass "nothing packaged without the load configuration" || fail "nothing packaged without the load configuration"
+fake_exe "$tmp/exe/rzctl.exe" 0.1.0-beta.1
 # package checks the version itself: it goes into the zip's name.
 for v in 1.2 1.2.3+build.1 '1.2.3/../x' '1.2.3 x'; do
     setup "$v" "## [$v]"$'\n\n- x\n'

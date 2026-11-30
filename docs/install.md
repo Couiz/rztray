@@ -23,6 +23,8 @@ The exes are not code-signed, so Windows SmartScreen warns the first time you ru
 
 Releases made while the repository is public carry a build provenance attestation: GitHub's signed record that the files were built by this repository's release workflow from the tagged commit. With the [GitHub CLI](https://cli.github.com), verify a file with `gh attestation verify rztray-X.Y.Z-windows-x64.zip --repo OWNER/rztray`, where `OWNER/rztray` is the repository the release page belongs to (it works the same for `rztray.exe` and `rzctl.exe`).
 
+Unpack rztray to a folder of its own that only you can write to, and run it from there rather than from Downloads. The exes take the Windows libraries they import from System32 only, so a look-alike `hid.dll` or `winhttp.dll` lying beside them is not loaded (Windows 10 1607 and later). That does not cover every library Windows itself loads later, which is why the folder still matters.
+
 ## Updates
 
 rztray checks whether a newer release is out: about 20 seconds after it starts (skipped while a fullscreen game or presentation runs) and when the settings window opens, at most once a day. The check is one HTTPS `HEAD` request to `https://github.com/Couiz/rztray/releases/latest`, sent through the system's proxy settings with `User-Agent: rztray/<version>` and nothing else: no cookies, no credentials, no identifiers, no device information. GitHub answers with a redirect to the latest release's tag, which rztray reads without following it. A newer version shows on the "rztray settings" page and as a line in the tray menu; **Release notes** opens its page. Turn "Check for updates" off on the "rztray settings" page and nothing is requested.
