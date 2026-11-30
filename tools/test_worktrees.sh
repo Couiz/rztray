@@ -152,10 +152,10 @@ touch "$admin/logs/nested/recent"
 run --no-fetch --remove --finished > "$tmp/log-age"
 grep -Fq 'logged: kept: touched within 24 hours' "$tmp/log-age"
 # A cache whose owner was removed is swept by the maintenance command.
-mkdir -p "$HOME/.cache/rztray-target-dead"
-echo "$tmp/clean space" > "$HOME/.cache/rztray-target-dead/.rztray-checkout"
+mkdir -p "$HOME/.cache/rztray-target-dead0001"
+echo "$tmp/clean space" > "$HOME/.cache/rztray-target-dead0001/.rztray-checkout"
 run --no-fetch --remove recent > "$tmp/final"
-[ ! -e "$HOME/.cache/rztray-target-dead" ]
+[ ! -e "$HOME/.cache/rztray-target-dead0001" ]
 # Check the exact status mode, since normal porcelain also spots directories.
 PATH="$tmp/bin:$PATH" run --no-fetch > "$tmp/all-untracked"
 if grep -q 'cannot read status' "$tmp/all-untracked"; then exit 1; fi
@@ -220,14 +220,14 @@ EOF
     powershell.exe -NoProfile -NonInteractive -File "$(wslpath -w "$win_tmp/hold.ps1")" & holder=$!
     for n in {1..100}; do [ ! -f "$win_tmp/ready" ] || break; sleep .1; done
     [ -f "$win_tmp/ready" ]
-    mkdir -p "$HOME/.cache/rztray-target-held"
-    echo "$win_tmp/held" > "$HOME/.cache/rztray-target-held/.rztray-checkout"
+    mkdir -p "$HOME/.cache/rztray-target-dead0002"
+    echo "$win_tmp/held" > "$HOME/.cache/rztray-target-dead0002/.rztray-checkout"
     bash "$win_tmp/current/tools/worktrees.sh" --no-fetch --remove held > "$tmp/held"
     grep -q 'removed (empty folder left: in use by another process' "$tmp/held"
     [ -d "$win_tmp/held" ]
     [ -z "$(find "$win_tmp/held" -mindepth 1 -print -quit)" ]
     [ ! -e "$win_tmp/main/.git/worktrees/held" ]
-    [ ! -e "$HOME/.cache/rztray-target-held" ]
+    [ ! -e "$HOME/.cache/rztray-target-dead0002" ]
     wg "$win_tmp/main" worktree list --porcelain > "$tmp/after-held"
     if grep -q '/held' "$tmp/after-held"; then exit 1; fi
     [ -f "$win_tmp/main/.git/worktrees/current/HEAD" ]
