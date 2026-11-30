@@ -42,6 +42,8 @@ for arg in "$@"; do
     esac
 done
 
+# An exported CDPATH would send the relative cd elsewhere, and make it print.
+unset CDPATH
 cd "$(dirname "$0")/.."
 . tools/target-dir.sh
 rz_target_prepare

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Local CI, from the checkout root: wsl -- bash tools/ci.sh [options]
 set -euo pipefail
+# An exported CDPATH would send the relative cd elsewhere, and make it print.
+unset CDPATH
 cd "$(dirname "$0")/.."
 . tools/git.sh
 die() { echo "ci: $*" >&2; exit 2; }
@@ -157,8 +159,8 @@ if [ "$status" = 1 ]; then
     status_preflight
     state=success
     [ "$failed" = 0 ] || state=failure
-    host=$(hostname | tr -cd 'A-Za-z0-9._-')
-    description="$passed/${#steps[@]} steps passed in $((elapsed / 60))m$((elapsed % 60))s on $host"
+    # The description is public: keep the machine's name out of it.
+    description="$passed/${#steps[@]} steps passed in $((elapsed / 60))m$((elapsed % 60))s"
     description=${description:0:140}
     request=(gh api --method POST "repos/$repo/statuses/$sha" -f context=ci/local -f "state=$state" -f "description=$description")
     if [ "$dry" = 1 ]; then printf '%q ' "${request[@]}"; echo; else "${request[@]}"; fi

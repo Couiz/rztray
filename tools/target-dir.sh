@@ -7,6 +7,9 @@ if [ -z "${CARGO_TARGET_DIR:-}" ]; then
 fi
 export CARGO_TARGET_DIR
 rz_target_base=$CARGO_TARGET_DIR
+# The only names given to a cache above; pruning leaves every other folder alone.
+# The letters are listed: a range can match capitals in some locales.
+rz_target_name='rztray-target-[0-9abcdef]{8}(-demo)?'
 
 # Replace these functions in hermetic tests after sourcing.
 rz_target_mounted() {
@@ -40,12 +43,13 @@ rz_target_prune() {
     for trash in "$cache"/.rztray-trash-*; do
         [ -d "$trash" ] && [ ! -L "$trash" ] || continue
         [[ $trash != *$'\n'* ]] || continue
-        [[ ${trash##*/} =~ ^\.rztray-trash-([[:alnum:]]{8}|rztray-target-.+\.[0-9]+)$ ]] || continue
+        [[ ${trash##*/} =~ ^\.rztray-trash-([[:alnum:]]{8}|${rz_target_name}\.[0-9]+)$ ]] || continue
         rm -rf -- "$trash"
     done
     for dir in "$cache"/rztray-target-*; do
         [ -d "$dir" ] && [ ! -L "$dir" ] || continue
         [[ $dir != *$'\n'* ]] || continue
+        [[ ${dir##*/} =~ ^${rz_target_name}$ ]] || continue
         size=$(du -sk -- "$dir" 2>/dev/null | cut -f1) || continue
         total=$((total + size))
         [ ! "$dir" -ef "$rz_target_base" ] && [ ! "$dir" -ef "$rz_target_base-demo" ] || continue
@@ -89,7 +93,7 @@ rz_target_prune() {
 rz_target_remove() {
     local dir=$1 reason=$2 size=$3 trash marker stamp identity owner window=${RZ_TARGET_BUSY_MINUTES:-60}
     # cache is local to the caller. Validate at the deletion boundary.
-    [[ ${dir%/*} = "$cache" && ${dir##*/} = rztray-target-* ]] || return 1
+    [[ ${dir%/*} = "$cache" && ${dir##*/} =~ ^${rz_target_name}$ ]] || return 1
     [ ! "$dir" -ef "$rz_target_base" ] && [ ! "$dir" -ef "$rz_target_base-demo" ] || return 1
     [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
     marker=$dir/.rztray-checkout

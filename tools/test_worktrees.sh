@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Throwaway native Git repository, bare origin, and fake home only.
 set -euo pipefail
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -63,6 +64,11 @@ done
 grep -Fq 'clean space: removable (clean, pushed, unlocked)' "$tmp/list"
 grep -q 'fetch --prune origin' "$HOME/fetches"
 grep -Fq 'untracked: kept: uncommitted changes' "$tmp/list"
+# An exported CDPATH must not send the script's cd into another folder.
+mkdir -p "$tmp/decoy/tools"
+(cd "$tmp/current" && CDPATH="$tmp/decoy" bash tools/worktrees.sh --no-fetch) > "$tmp/cdpath"
+grep -Fq 'current: kept: current checkout' "$tmp/cdpath"
+if grep -Fq "$tmp/decoy" "$tmp/cdpath"; then exit 1; fi
 # Squash merges delete the branch, but GitHub retains the original PR head.
 git worktree add -q -b squash "$tmp/squash"
 git -C "$tmp/squash" commit -qm pr --allow-empty
@@ -146,10 +152,10 @@ touch "$admin/logs/nested/recent"
 run --no-fetch --remove --finished > "$tmp/log-age"
 grep -Fq 'logged: kept: touched within 24 hours' "$tmp/log-age"
 # A cache whose owner was removed is swept by the maintenance command.
-mkdir -p "$HOME/.cache/rztray-target-dead"
-echo "$tmp/clean space" > "$HOME/.cache/rztray-target-dead/.rztray-checkout"
+mkdir -p "$HOME/.cache/rztray-target-dead0001"
+echo "$tmp/clean space" > "$HOME/.cache/rztray-target-dead0001/.rztray-checkout"
 run --no-fetch --remove recent > "$tmp/final"
-[ ! -e "$HOME/.cache/rztray-target-dead" ]
+[ ! -e "$HOME/.cache/rztray-target-dead0001" ]
 # Check the exact status mode, since normal porcelain also spots directories.
 PATH="$tmp/bin:$PATH" run --no-fetch > "$tmp/all-untracked"
 if grep -q 'cannot read status' "$tmp/all-untracked"; then exit 1; fi
@@ -204,24 +210,26 @@ if command -v git.exe >/dev/null && command -v wslpath >/dev/null && [[ $(wslpat
         grep -q 'current: kept: current checkout' "$tmp/case"
         if grep -q 'unknown or ambiguous' "$tmp/case"; then exit 1; fi
     else echo 'skip case alias: no case-insensitive alternate path'; fi
+    # pwsh_run hands the folder over as data: pasted between quotes, a ' in
+    # the checkout's path would end the string and run the rest as PowerShell.
+    . "$here/install.sh"
     # Set-Location alone need not change the Win32 cwd; hold the actual cwd.
-    cat > "$win_tmp/hold.ps1" <<EOF
-Set-Location '$(wslpath -w "$win_tmp/held")'
-[Environment]::CurrentDirectory = '$(wslpath -w "$win_tmp/held")'
-Set-Content '$(wslpath -w "$win_tmp/ready")' ready
-while (!(Test-Path '$(wslpath -w "$win_tmp/stop")')) { Start-Sleep -Milliseconds 100 }
+    pwsh_run dir "$(wslpath -w "$win_tmp")" <<'EOF' & holder=$!
+Set-Location -LiteralPath ($dir + '\held')
+[Environment]::CurrentDirectory = $dir + '\held'
+Set-Content -LiteralPath ($dir + '\ready') -Value ready
+while (!(Test-Path -LiteralPath ($dir + '\stop'))) { Start-Sleep -Milliseconds 100 }
 EOF
-    powershell.exe -NoProfile -NonInteractive -File "$(wslpath -w "$win_tmp/hold.ps1")" & holder=$!
     for n in {1..100}; do [ ! -f "$win_tmp/ready" ] || break; sleep .1; done
     [ -f "$win_tmp/ready" ]
-    mkdir -p "$HOME/.cache/rztray-target-held"
-    echo "$win_tmp/held" > "$HOME/.cache/rztray-target-held/.rztray-checkout"
+    mkdir -p "$HOME/.cache/rztray-target-dead0002"
+    echo "$win_tmp/held" > "$HOME/.cache/rztray-target-dead0002/.rztray-checkout"
     bash "$win_tmp/current/tools/worktrees.sh" --no-fetch --remove held > "$tmp/held"
     grep -q 'removed (empty folder left: in use by another process' "$tmp/held"
     [ -d "$win_tmp/held" ]
     [ -z "$(find "$win_tmp/held" -mindepth 1 -print -quit)" ]
     [ ! -e "$win_tmp/main/.git/worktrees/held" ]
-    [ ! -e "$HOME/.cache/rztray-target-held" ]
+    [ ! -e "$HOME/.cache/rztray-target-dead0002" ]
     wg "$win_tmp/main" worktree list --porcelain > "$tmp/after-held"
     if grep -q '/held' "$tmp/after-held"; then exit 1; fi
     [ -f "$win_tmp/main/.git/worktrees/current/HEAD" ]
@@ -230,12 +238,11 @@ EOF
     holder=''
     rm -f "$win_tmp/stop" "$win_tmp/ready"
     wg "$win_tmp/main" worktree add -q -b blocked "$(wslpath -w "$win_tmp/blocked")"
-    cat > "$win_tmp/hold.ps1" <<EOF
-\$stream = [IO.File]::Open('$(wslpath -w "$win_tmp/blocked/held-file")', 'Open', 'Read', 'Read')
-Set-Content '$(wslpath -w "$win_tmp/ready")' ready
-try { while (!(Test-Path '$(wslpath -w "$win_tmp/stop")')) { Start-Sleep -Milliseconds 100 } } finally { \$stream.Dispose() }
+    pwsh_run dir "$(wslpath -w "$win_tmp")" <<'EOF' & holder=$!
+$stream = [IO.File]::Open($dir + '\blocked\held-file', 'Open', 'Read', 'Read')
+Set-Content -LiteralPath ($dir + '\ready') -Value ready
+try { while (!(Test-Path -LiteralPath ($dir + '\stop'))) { Start-Sleep -Milliseconds 100 } } finally { $stream.Dispose() }
 EOF
-    powershell.exe -NoProfile -NonInteractive -File "$(wslpath -w "$win_tmp/hold.ps1")" & holder=$!
     for n in {1..100}; do [ ! -f "$win_tmp/ready" ] || break; sleep .1; done
     [ -f "$win_tmp/ready" ]
     if bash "$win_tmp/current/tools/worktrees.sh" --no-fetch --remove blocked > "$tmp/blocked"; then exit 1; fi
