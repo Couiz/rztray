@@ -18,8 +18,11 @@
 //!     [`Session::may_write_unreadable`], which still refuses them in
 //!     read-only mode and, where the entry has a read that shows the
 //!     device answers that family (the variant's gate), still needs it
-//!     first; mute LEDs have no gate. Nothing is read back after them;
-//!     their functions say so.
+//!     first; mute LEDs and the Macronix dongles' remote mode have no
+//!     gate. Nothing is read back after them; their functions say so.
+//!     Remote mode ([`Unreadable::RemoteMode`]) is the only one that
+//!     goes out on its own, before each command of its family, reads
+//!     included.
 //!   - **Partly read back** ([`Unreadable::FanSpeed`]): the write goes
 //!     through [`Session::may_write`] like any other, so its setting must
 //!     be read first, and the part that has a read (the fan's manual
@@ -685,7 +688,8 @@ impl Session {
 }
 
 /// The writes that are not read back in full, because the firmware has
-/// no read for (part of) what they set: the only exceptions to the
+/// no read for (part of) what they set, or none whose answer rzproto
+/// knows ([`Unreadable::RemoteMode`]): the only exceptions to the
 /// write-after-read rule (module documentation). All but
 /// [`Unreadable::FanSpeed`] have no read-back at all and are sent through
 /// [`Session::may_write_unreadable`]; `FanSpeed` is read back in part.
@@ -718,6 +722,14 @@ pub enum Unreadable {
     /// [`Session::may_write`], so it needs a read of the fan's setting
     /// first).
     FanSpeed,
+    /// The Macronix dongles' remote mode ("Set Remote Mode", `e1 01`;
+    /// [`crate::proto::mxic`]), which puts the dongle under the host's
+    /// control. Synapse sends it before every other command, reads
+    /// included, and so does rzproto: it is the only write that goes out
+    /// before a read. Needs no read first and is not read back: Synapse
+    /// never sends "Get Remote Mode" (`e0`), and the layout of its answer
+    /// is not known.
+    RemoteMode,
 }
 
 impl fmt::Display for Unreadable {
@@ -729,6 +741,7 @@ impl fmt::Display for Unreadable {
             Unreadable::UsbMode => "USB mode",
             Unreadable::ProfileReset => "profile reset",
             Unreadable::FanSpeed => "fixed fan speed",
+            Unreadable::RemoteMode => "remote mode",
         })
     }
 }
@@ -2072,8 +2085,14 @@ mod tests {
         s.may_write_unreadable(Unreadable::UsbMode, Some(gate))
             .unwrap();
         s.may_write_unreadable(Unreadable::MuteLed, None).unwrap();
+        s.may_write_unreadable(Unreadable::RemoteMode, None)
+            .unwrap();
         s.set_read_only(true);
-        for what in [Unreadable::UsbMode, Unreadable::MuteLed] {
+        for what in [
+            Unreadable::UsbMode,
+            Unreadable::MuteLed,
+            Unreadable::RemoteMode,
+        ] {
             match s.may_write_unreadable(what, Some(gate)) {
                 Err(Error::ReadOnly(m)) => assert_eq!(m, what.to_string()),
                 r => panic!("{r:?}"),

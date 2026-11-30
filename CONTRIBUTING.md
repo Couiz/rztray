@@ -19,7 +19,7 @@ What a dump contains:
 - the devices dumped (all connected Razer devices, or the one selected) and their collections: product id, name, link, catalog status, interface, usage and report lengths, with device paths and container ids replaced by short hashes;
 - for each of them, what that kind of device's dump reads: where it applies, its firmware (and the dongle's), serial number, layout and edition, and the settings in its entry with the decoded value and the raw bytes sent and received, or the error. Not every kind of device has a detailed dump yet: a camera's lists its controls without firmware or raw frames, and a few transports are only listed.
 
-A dump only reads: the session is put in read-only mode, and any request that is not a read fails before it is sent. The serial number is masked except for its last four characters, in the raw bytes too. `--full-serial` turns the masking off; you don't need it for a report. `--probe` also tries an additional fixed set of read commands, where probing is implemented for the device's family, which helps when the entry is missing something.
+A dump only reads: the session is put in read-only mode, and any request that is not a read fails before it is sent. The one exception is the Ripsaw HD capture card, whose dump starts with the fixed initialisation report Synapse sends when it opens the card; it carries no setting. The serial number is masked except for its last four characters, in the raw bytes too. `--full-serial` turns the masking off; you don't need it for a report. `--probe` also tries an additional fixed set of read commands, where probing is implemented for the device's family, which helps when the entry is missing something.
 
 Open a **Device report** issue and attach the file. Add what you tried (rztray page or `rzctl` command), what happened, and the firmware version if the dump or the Power & device page shows one. Use a dump made with the current release.
 
@@ -40,7 +40,7 @@ Each device entry has a status: verified or untested. On untested entries, rzpro
 - After the write, the setting is read back. If the device answers with something else, the command reports that the setting was not kept.
 - rztray shows only the controls whose read succeeded.
 
-The exceptions are writes the firmware has no read for: custom lighting frames, whole-device effects on older devices, a controller's USB mode, profile resets and laptop mute LEDs are not read back (mute LEDs are not read first either), and a Core X's fixed fan speed is sent with only its manual mode read back. `rzctl raw` sends a command as given, without the rule, and prints a warning on untested devices.
+The exceptions are writes the firmware has no read for: custom lighting frames, whole-device effects on older devices, a controller's USB mode, profile resets and laptop mute LEDs are not read back (mute LEDs are not read first either), and a Core X's fixed fan speed is sent with only its manual mode read back. One more write is sent without being asked for: the dongles of the BlackShark V2 Pro (2023), Barracuda Pro and Barracuda get "set remote mode" before every other command, reads included, as Synapse sends it, with no read first and no read back. `rzctl raw` sends a command as given, without the rule, and prints a warning on untested devices.
 
 Verified entries skip the read-first and read-back steps, so the bytes they send stay exactly as tested.
 

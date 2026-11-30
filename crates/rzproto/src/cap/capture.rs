@@ -11,7 +11,12 @@
 //!
 //! Before its first request to a device, a session sends Synapse's
 //! "custom command init" report ([`ripsaw::INIT`]), once per device and
-//! process. It changes no setting, so read-only sessions send it too.
+//! process. It is not a read: it is a fixed handshake (the chip vendor's
+//! name) whose answer is not used. It carries no setting and no value,
+//! and the card's reads need it, so it is marked as a read and read-only
+//! sessions (a dump) send it too: the one request of a dump that is not
+//! a read (docs/protocol.md, section 5). What it changes in the card
+//! besides making it take the commands that follow is not known.
 //!
 //! The card is untested: a write needs a successful read first and is
 //! read back afterwards (docs/protocol.md, section 5).
@@ -217,6 +222,8 @@ fn ready(s: &mut Session) -> Result<()> {
 pub fn init(s: &mut Session) -> Result<()> {
     params(s)?;
     s.reading(INIT, |s| {
+        // Marked as a read although it reads nothing, so that a
+        // read-only session can read the card (the module documentation).
         ripsaw::exchange(&mut s.port(), &ripsaw::INIT, true).map(drop)
     })
 }

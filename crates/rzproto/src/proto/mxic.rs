@@ -39,6 +39,14 @@
 //! and the reads that need it fail there with [`Error::ReadOnly`]. Only
 //! the remote-mode read ("Get Remote Mode") works in read-only mode.
 //!
+//! Outside read-only mode it is the one write that goes out before a
+//! read, and it is neither read first nor read back, although every
+//! entry of this family is untested: an exception to the
+//! write-after-read rule, listed as [`Unreadable::RemoteMode`]
+//! (docs/protocol.md, section 5). rzproto does not ask "Get Remote Mode"
+//! first to skip it: Synapse never sends that command, and the layout of
+//! its answer is not known.
+//!
 //! Synapse's input-report read hands back the report without its id
 //! (its plain reads keep it, and the Audio Mixer asks to keep it), so
 //! the status byte is the one after the id here.
@@ -53,7 +61,7 @@ use super::audio_op::{Framing, Request, OP_REMOTE_GET, OP_REMOTE_SET};
 use super::FamilyChannel;
 use crate::catalog::{HidChannel, Timing, TransportSpec};
 use crate::io::Shape;
-use crate::session::{Port, SendAs, Session};
+use crate::session::{Port, SendAs, Session, Unreadable};
 use crate::{Error, Result};
 
 /// Output report 2 (1 on the first Barracuda dongles) of 64 bytes, with
@@ -327,6 +335,9 @@ impl Mxic {
     /// Puts the dongle in remote mode: "Set Remote Mode" with 1, up to
     /// three times until the dongle takes it, a short wait after each.
     fn remote_mode(self, s: &mut Session) -> Result<()> {
+        // No read first and no read back (the module documentation says
+        // why): the listed exception, still refused in read-only mode.
+        s.may_write_unreadable(Unreadable::RemoteMode, None)?;
         let req = Request {
             head: &[OP_REMOTE_SET],
             args: &[1],
@@ -709,6 +720,9 @@ mod tests {
         let hs = Headset::new(Mxic::Pa);
         hs.value(0x21, &[77]);
         let mut s = session(0x0555, hs.hid());
+        // The exception to the write-after-read rule: the entry is
+        // untested and nothing was read, and remote mode goes out anyway.
+        assert!(!s.is_verified());
         let v = audio_op::get(&Mxic::Pa, &mut s, cmd::BATTERY_GET).unwrap();
         assert_eq!(v, [77]);
         assert!(hs.remote());

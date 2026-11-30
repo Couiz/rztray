@@ -14,7 +14,9 @@
 //! When it opens the card, Synapse first sends a "custom command init"
 //! report: the report id, then the chip vendor's name in ASCII
 //! ([`INIT`]). The capability code sends it once per device before its
-//! first request (`cap::capture`).
+//! first request (`cap::capture`), in read-only sessions too: it is a
+//! handshake, not a read, and is sent as one because it carries no
+//! setting.
 //!
 //! From Synapse's code, not checked on hardware.
 
