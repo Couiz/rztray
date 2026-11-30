@@ -31,6 +31,13 @@ on:
 permissions:
   contents: read
 
+# Named, so every step runs under `bash -eo pipefail`: a failure on the left
+# of a pipe (`release.sh check ... | tee`) fails the step. The unnamed
+# default is `bash -e`, without it.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false

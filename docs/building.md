@@ -9,7 +9,8 @@ winget install Rustlang.Rustup BrechtSanders.WinLibs.POSIX.UCRT
 Then, in a new terminal (the old one doesn't see the updated `PATH`):
 
 ```powershell
-rustup default stable-x86_64-pc-windows-gnu
+rustup set default-host x86_64-pc-windows-gnu   # the GNU toolchain, not MSVC
+rustup toolchain install   # in the checkout: the Rust release rust-toolchain.toml names
 [Environment]::SetEnvironmentVariable('WINDRES', 'windres', 'User')   # WinLibs has no x86_64-w64-mingw32-windres
 $env:WINDRES = "windres"   # the line above only applies to new terminals
 Get-Item "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_*\mingw64\x86_64-w64-mingw32\lib\default-manifest.o" | Rename-Item -NewName default-manifest.o.disabled
@@ -17,12 +18,14 @@ cargo win                  # → target/x86_64-pc-windows-gnu/release/{rzctl,rzt
 cargo test
 ```
 
+`rust-toolchain.toml` in the repository names the Rust release every build uses, with rustfmt, clippy and the Windows target; `rustup toolchain install`, run in the checkout, downloads it.
+
 WinLibs links its own `default-manifest.o` into every exe, which clashes with rztray's manifest; hence the rename (redo it after updating WinLibs).
 
 Or cross-compile from Linux/WSL:
 
 ```sh
-rustup target add x86_64-pc-windows-gnu
+rustup toolchain install   # in the checkout: the Rust release rust-toolchain.toml names
 sudo apt install gcc-mingw-w64-x86-64
 cargo win
 cargo test           # protocol tests run on the host
