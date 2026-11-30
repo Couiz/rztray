@@ -57,7 +57,10 @@ pub mod swap;
 /// opens is built from this, never from what a server sent.
 pub const REPO: &str = "https://github.com/Couiz/rztray";
 
-/// The only host ever contacted.
+/// The host every request is first sent to. The update check asks nothing
+/// else. A download follows a redirect from it only to GitHub's own file
+/// hosts (`install::redirect`): GitHub serves a release's files from
+/// `release-assets.githubusercontent.com`.
 pub const HOST: &str = "github.com";
 
 /// The least time between two automatic checks, in seconds.

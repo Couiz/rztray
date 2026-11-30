@@ -12,8 +12,9 @@
 //! in order. What that bounds and what it does not: see [`request`].
 //!
 //! Also the download of a release's assets ([`Release`], over the module
-//! `download`), which follows redirects (never from https to http) and
-//! streams to a file with a size limit. Not in the demo.
+//! `download`), which follows a redirect itself, only to a host GitHub
+//! serves release files from (`update::install::redirect`), and streams
+//! to a file with a size limit. Not in the demo.
 
 use rzsys::os::http::{self, Request as Handle};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -196,9 +197,12 @@ fn request(scheme: Scheme, host: &str, port: u16, path: &str, user_agent: &str) 
 ///
 /// Like the check: no cookies, no credentials or authentication (not to
 /// a proxy either), the same `User-Agent`, the system's proxy, the same
-/// timeouts. Redirects: at most [`download::MAX_REDIRECTS`], never from
-/// https to http (WinHTTP then returns the redirect itself, which fails
-/// as a status other than 200).
+/// timeouts. Redirects: WinHTTP follows none. [`download::get`] reads
+/// where one points and asks there itself, at most
+/// [`download::MAX_REDIRECTS`] times, and only over HTTPS on a host
+/// `update::install::redirect` allows (github.com and GitHub's file
+/// hosts): no other host is ever asked, and any other redirect fails the
+/// download as a status other than 200.
 ///
 /// What is bounded and what is not, as for [`request`]: each stage and
 /// each read has its timeout (2.5 s; the response headers [`HEADERS_MS`]),
@@ -214,12 +218,11 @@ mod download {
     use std::path::Path;
 
     use windows_sys::Win32::Networking::WinHttp::{
-        ERROR_WINHTTP_HEADER_NOT_FOUND, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
-        WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_QUERY_CONTENT_LENGTH,
+        ERROR_WINHTTP_HEADER_NOT_FOUND, WINHTTP_QUERY_CONTENT_LENGTH,
     };
 
     use super::*;
-    use crate::update::install::{DownloadError, Downloaded, Failed};
+    use crate::update::install::{redirect, DownloadError, Downloaded, Failed, Redirect};
     use crate::update::sha256::Sha256;
 
     /// GitHub redirects once, to the host that serves the bytes.
@@ -228,25 +231,14 @@ mod download {
     /// How much is read at a time.
     const CHUNK: usize = 64 * 1024;
 
-    /// A download's options: redirects followed (at most [`MAX_REDIRECTS`],
-    /// never from https to http), no cookies, no authentication or
-    /// automatic logon, the headers' timeout.
-    pub const OPTIONS: [(u32, u32); 5] = [
-        (
-            WINHTTP_OPTION_REDIRECT_POLICY,
-            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
-        ),
-        (WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, MAX_REDIRECTS),
-        (
-            WINHTTP_OPTION_DISABLE_FEATURE,
-            WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION,
-        ),
-        (
-            WINHTTP_OPTION_AUTOLOGON_POLICY,
-            WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
-        ),
-        (WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, HEADERS_MS),
-    ];
+    /// The longest `Location` followed, in UTF-16 units: GitHub's, a
+    /// signed URL, is about 1000.
+    const LOCATION: usize = 4096;
+
+    /// A download's options, the check's: no redirect followed by WinHTTP
+    /// ([`get`] follows the ones it accepts itself), no cookies, no
+    /// authentication or automatic logon, the headers' timeout.
+    pub const OPTIONS: [(u32, u32); 4] = HEAD_OPTIONS;
 
     fn failed(f: Fetched) -> DownloadError {
         match f {
@@ -273,32 +265,94 @@ mod download {
         }
     }
 
+    /// Where the redirect `request` answered with leads, when it may be
+    /// followed: the host, its port and the path to ask next. Outside the
+    /// tests that is [`redirect`]'s answer, over HTTPS on its port.
+    fn next(t: Target, request: &Handle) -> Option<(Redirect, u16)> {
+        let mut buf = vec![0u16; LOCATION];
+        let n = request
+            .query_header(WINHTTP_QUERY_LOCATION, &mut buf)
+            .ok()?;
+        let location = String::from_utf16(&buf[..n]).ok()?;
+        match t.scheme {
+            Scheme::Https => redirect(t.host, &location).map(|r| (r, INTERNET_DEFAULT_HTTPS_PORT)),
+            #[cfg(test)]
+            Scheme::Http => local_redirect(t, &location),
+        }
+    }
+
+    /// The tests' servers, plain HTTP on 127.0.0.1, redirect to each
+    /// other: `http://127.0.0.1:<port>/...`, or a path on the same one.
+    #[cfg(test)]
+    fn local_redirect(t: Target, location: &str) -> Option<(Redirect, u16)> {
+        let (port, path) = match location.strip_prefix("http://127.0.0.1:") {
+            Some(rest) => {
+                let (port, path) = rest.split_at(rest.find('/')?);
+                (port.parse().ok()?, path)
+            }
+            None if location.starts_with('/') && !location.starts_with("//") => (t.port, location),
+            None => return None,
+        };
+        let to = Redirect {
+            host: t.host.to_string(),
+            path: path.to_string(),
+        };
+        Some((to, port))
+    }
+
     /// GETs `t` and hands the body to `sink` piece by piece: at most `max`
     /// bytes (a larger `Content-Length` is refused before reading), and
     /// all of `Content-Length` when there is one. Returns the length.
+    ///
+    /// A redirect is followed here, not by WinHTTP: at most
+    /// [`MAX_REDIRECTS`] of them, each only to where [`next`] allows. One
+    /// that is not allowed is the download's final status; one more than
+    /// allowed fails it like a broken transfer.
     pub fn get(
         t: Target,
         max: u64,
         sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
     ) -> Result<u64, DownloadError> {
-        let opened = send(t, "GET", &OPTIONS).map_err(failed)?;
-        match status(&opened.request) {
-            Some(200) => {}
-            Some(404 | 410) => return Err(DownloadError::NotFound),
-            Some(s) => return Err(DownloadError::Status(s)),
-            None => return Err(DownloadError::Network),
+        let mut hop: Option<(Redirect, u16)> = None;
+        for _ in 0..=MAX_REDIRECTS {
+            let now = match &hop {
+                Some((to, port)) => Target {
+                    host: &to.host,
+                    port: *port,
+                    path: &to.path,
+                    ..t
+                },
+                None => t,
+            };
+            let opened = send(now, "GET", &OPTIONS).map_err(failed)?;
+            match status(&opened.request) {
+                Some(200) => return body(&opened.request, max, sink),
+                Some(404 | 410) => return Err(DownloadError::NotFound),
+                Some(s @ (301 | 302 | 303 | 307 | 308)) => {
+                    let to = next(now, &opened.request).ok_or(DownloadError::Status(s))?;
+                    hop = Some(to);
+                }
+                Some(s) => return Err(DownloadError::Status(s)),
+                None => return Err(DownloadError::Network),
+            }
         }
-        let announced = content_length(&opened.request)?;
+        Err(DownloadError::Network)
+    }
+
+    /// The body of the 200 answered on `request`, to `sink`: see [`get`].
+    fn body(
+        request: &Handle,
+        max: u64,
+        sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> Result<u64, DownloadError> {
+        let announced = content_length(request)?;
         if announced.is_some_and(|n| n > max) {
             return Err(DownloadError::TooLarge);
         }
         let mut buf = vec![0u8; CHUNK];
         let mut total = 0u64;
         loop {
-            let read = opened
-                .request
-                .read(&mut buf)
-                .map_err(|e| failed(failure(e)))?;
+            let read = request.read(&mut buf).map_err(|e| failed(failure(e)))?;
             if read == 0 {
                 break;
             }
@@ -394,9 +448,10 @@ mod download {
 
 /// The downloader an install uses: it fetches the assets of one release,
 /// `https://github.com/<REPO>/releases/download/vX.Y.Z/<asset>` for the
-/// fixed asset names, and refuses any other path. Where it connects is
+/// fixed asset names, and refuses any other path. Where it asks first is
 /// fixed when it is made: [`crate::update::HOST`] over HTTPS outside the
-/// tests, whatever its callers ask.
+/// tests, whatever its callers ask. From there it goes only where
+/// `update::install::redirect` lets a redirect lead.
 #[cfg(any(test, not(feature = "demo")))]
 pub struct Release {
     version: crate::update::Version,
@@ -1014,30 +1069,73 @@ mod tests {
         assert_eq!(server.join().len() as u32, MAX_REDIRECTS + 1);
     }
 
-    /// No TLS on the test servers, so an https request redirected to http
-    /// cannot be played here: the policy is checked as set. WinHTTP reads
-    /// back what [`OPTIONS`] sets on a request.
+    /// A redirect to anywhere but where [`download::get`] may go is the
+    /// download's final answer: nothing is asked there. Here the rule is
+    /// the tests' (another server on 127.0.0.1 only); the app's rule,
+    /// `update::install::redirect`, has its own tests.
     #[test]
-    fn the_download_options_refuse_https_to_http() {
-        use windows_sys::Win32::Networking::WinHttp::{
-            WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
-            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
-        };
+    fn a_redirect_elsewhere_is_not_followed() {
+        let (b, _) = served(10);
+        let other = Many::new(move |_, _, s| {
+            ok_head(s, Some(b.len()));
+            let _ = s.write_all(&b);
+            true
+        });
+        let port = other.port;
+        for (status, to) in [
+            (302, format!("http://localhost:{port}/f")),
+            (301, format!("https://127.0.0.1:{port}/f")),
+            (307, format!("//127.0.0.1:{port}/f")),
+            (308, format!("http://127.0.0.1.example.invalid:{port}/f")),
+            (303, format!("http://user@127.0.0.1:{port}/f")),
+            (302, "f".to_string()),
+            (
+                302,
+                format!("http://127.0.0.1:{port}/{}", "a".repeat(5_000)),
+            ),
+        ] {
+            let github = Many::new(move |_, _, s| {
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 {status} Moved\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+                // Answered and closed: nothing else is asked on it.
+                false
+            });
+            let dir = TempDir::new("dl");
+            let (r, _) = fetch(&github, &dir, "/f", "f", 1 << 20);
+            assert_eq!(r, Err(DownloadError::Status(status)));
+            assert_eq!(github.join().len(), 1);
+            assert!(dir.names().is_empty());
+        }
+        // A redirect without a Location.
+        let github = Many::new(|_, _, s| {
+            let _ = s.write_all(b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n");
+            false
+        });
+        let dir = TempDir::new("dl");
+        let (r, _) = fetch(&github, &dir, "/f", "f", 1 << 20);
+        assert_eq!(r, Err(DownloadError::Status(302)));
+        github.join();
+        assert!(other.join().is_empty());
+    }
+
+    /// WinHTTP follows no redirect of a download, as for the check: what
+    /// [`OPTIONS`] sets on a request is read back from it.
+    #[test]
+    fn the_download_options_follow_no_redirect() {
         let get = |o: &[(u32, u32)], option| o.iter().find(|(k, _)| *k == option).map(|(_, v)| *v);
         assert_eq!(
             get(&OPTIONS, WINHTTP_OPTION_REDIRECT_POLICY),
-            Some(WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP)
-        );
-        assert_eq!(
-            get(&OPTIONS, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS),
-            Some(MAX_REDIRECTS)
+            Some(WINHTTP_OPTION_REDIRECT_POLICY_NEVER)
         );
         let features = get(&OPTIONS, WINHTTP_OPTION_DISABLE_FEATURE).unwrap();
         assert_eq!(
             features,
-            WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION
+            WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION
         );
-        assert_eq!(features & WINHTTP_DISABLE_REDIRECTS, 0);
         assert_eq!(
             get(&OPTIONS, WINHTTP_OPTION_AUTOLOGON_POLICY),
             Some(WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH)
@@ -1060,15 +1158,9 @@ mod tests {
         for (option, value) in OPTIONS {
             assert!(set_u32(&opened.request, option, value), "{option}");
         }
-        for option in [
-            WINHTTP_OPTION_REDIRECT_POLICY,
-            WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
-        ] {
-            let v = opened.request.query_u32(option);
-            println!("option {option}: {v:?}");
-            assert!(v.is_some());
-            assert_eq!(v, get(&OPTIONS, option));
-        }
+        let v = opened.request.query_u32(WINHTTP_OPTION_REDIRECT_POLICY);
+        println!("redirect policy: {v:?}");
+        assert_eq!(v, Some(WINHTTP_OPTION_REDIRECT_POLICY_NEVER));
     }
 
     #[test]

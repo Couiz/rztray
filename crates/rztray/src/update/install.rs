@@ -64,6 +64,67 @@ pub fn asset_path(v: &Version, a: Asset) -> String {
     format!("{repo}/releases/download/v{v}/{}", a.name())
 }
 
+/// Where a redirect sends a download: the host to ask next, over HTTPS on
+/// its usual port, and the path with its query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Redirect {
+    pub host: String,
+    pub path: String,
+}
+
+/// Whether a download may be asked of `host`: [`super::HOST`], or a host
+/// under `githubusercontent.com`, where GitHub serves release files from
+/// (`release-assets.githubusercontent.com` today,
+/// `objects.githubusercontent.com` before it). In lower case, as plain
+/// labels: no port, no user, no address in brackets.
+fn asset_host(host: &str) -> bool {
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    host.split('.').all(label) && (host == super::HOST || host.ends_with(".githubusercontent.com"))
+}
+
+/// Where the `Location` that `from` answered with leads, when a download
+/// may follow it: an `https://` URL on a host [`asset_host`] accepts (port
+/// 443 or none), or a path on `from` itself. Anything else is `None`:
+/// plain http, another host or port, a user in the URL, a path relative to
+/// the current one, a character outside printable ASCII. A fragment is
+/// dropped; it is never sent.
+pub fn redirect(from: &str, location: &str) -> Option<Redirect> {
+    let location = location.split('#').next().unwrap_or("");
+    if !location.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    if location.starts_with('/') {
+        // `//host/...` names another host without a scheme.
+        return (!location.starts_with("//")).then(|| Redirect {
+            host: from.to_string(),
+            path: location.to_string(),
+        });
+    }
+    const SCHEME: &str = "https://";
+    let scheme = location.get(..SCHEME.len())?;
+    if !scheme.eq_ignore_ascii_case(SCHEME) {
+        return None;
+    }
+    let rest = &location[SCHEME.len()..];
+    let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let host = authority
+        .strip_suffix(":443")
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    asset_host(&host).then(|| Redirect {
+        host,
+        path: if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/{path}")
+        },
+    })
+}
+
 /// A file downloaded: its length and SHA-256, as streamed to disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Downloaded {
@@ -77,7 +138,8 @@ pub struct Downloaded {
 pub enum DownloadError {
     /// 404 (or 410): the release has no such file.
     NotFound,
-    /// Another final status than 200, a redirect not followed included.
+    /// Another final status than 200, a redirect not followed
+    /// ([`redirect`] refused where it led) included.
     Status(u16),
     /// Longer than allowed, announced or received.
     TooLarge,
@@ -393,6 +455,83 @@ mod tests {
         );
         assert_eq!(Asset::Sums.max(), MAX_SUMS as u64);
         assert_eq!(Asset::Rztray.max(), MAX_EXE);
+    }
+
+    #[test]
+    fn a_redirect_is_followed_only_to_github() {
+        let to = |host: &str, path: &str| {
+            Some(Redirect {
+                host: host.into(),
+                path: path.into(),
+            })
+        };
+        let from = super::super::HOST;
+        // What GitHub answers a release asset with, shortened.
+        assert_eq!(
+            redirect(
+                from,
+                "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=a%2Bb%3D&response-content-disposition=attachment%3B%20filename%3Drztray.exe"
+            ),
+            to(
+                "release-assets.githubusercontent.com",
+                "/github-production-release-asset/1/2?sp=r&sig=a%2Bb%3D&response-content-disposition=attachment%3B%20filename%3Drztray.exe"
+            )
+        );
+        assert_eq!(
+            redirect(from, "https://objects.githubusercontent.com/a"),
+            to("objects.githubusercontent.com", "/a")
+        );
+        assert_eq!(
+            redirect(from, "HTTPS://GitHub.com:443/Couiz/rztray/x#top"),
+            to("github.com", "/Couiz/rztray/x")
+        );
+        assert_eq!(
+            redirect(from, "https://github.com?x=1"),
+            to("github.com", "/?x=1")
+        );
+        assert_eq!(redirect(from, "https://github.com"), to("github.com", "/"));
+        // A path on the host that answered.
+        assert_eq!(
+            redirect("objects.githubusercontent.com", "/b?c=d"),
+            to("objects.githubusercontent.com", "/b?c=d")
+        );
+        for refused in [
+            "",
+            "#x",
+            "x",
+            "../x",
+            "//evil.example/x",
+            "http://github.com/x",
+            "ftp://github.com/x",
+            "https:/github.com/x",
+            "https:///x",
+            "https://evil.example/x",
+            "https://github.com.evil.example/x",
+            "https://evilgithub.com/x",
+            "https://www.github.com/x",
+            "https://githubusercontent.com/x",
+            "https://.githubusercontent.com/x",
+            "https://a..githubusercontent.com/x",
+            "https://evilgithubusercontent.com/x",
+            "https://x.githubusercontent.com.evil.example/x",
+            "https://github.com:8443/x",
+            "https://github.com:/x",
+            "https://github.com@evil.example/x",
+            "https://evil.example@github.com/x",
+            "https://user:pw@github.com/x",
+            "https://evil.example\\@github.com/x",
+            "https://github.com\\evil.example/x",
+            "https://github.com%2eevil.example/x",
+            "https://[::1]/x",
+            "https://140.82.121.3/x",
+            "https://github.com/a b",
+            "https://github.com/a\r\nHost: evil.example",
+            "https://github.com/\u{17c}",
+            "https://xn--githb-0ra.com/x",
+            "https://g\u{131}thub.com/x",
+        ] {
+            assert_eq!(redirect(from, refused), None, "{refused:?}");
+        }
     }
 
     #[test]
